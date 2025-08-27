@@ -10,7 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
-import { format } from 'date-fns';
+import { format, isSameDay, isBefore, startOfDay } from 'date-fns';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from '../ui/label';
 import { Textarea } from '../ui/textarea';
@@ -29,6 +29,7 @@ export function TasksPage() {
 
     const [statusFilter, setStatusFilter] = useState('all');
     const [priorityFilter, setPriorityFilter] = useState('all');
+    const [dueFilter, setDueFilter] = useState<'all' | 'today' | 'due'>('all');
     const [assigneeScope, setAssigneeScope] = useState<'all'|'mine'>('all');
     
     const [isAddDialogOpen, setAddDialogOpen] = useState(false);
@@ -136,7 +137,17 @@ export function TasksPage() {
         const statusMatch = statusFilter === 'all' || task.status.toLowerCase() === statusFilter.toLowerCase();
         const priorityMatch = priorityFilter === 'all' || task.priority.toLowerCase() === priorityFilter.toLowerCase();
         const assigneeMatch = assigneeScope === 'all' || (userProfile ? task.assignedTo.name === userProfile.name : true);
-        return statusMatch && priorityMatch && assigneeMatch;
+        // Due date filter
+        const today = new Date();
+        const taskDue = new Date(task.dueDate);
+        const isToday = isSameDay(taskDue, today);
+        const isOverdue = isBefore(startOfDay(taskDue), startOfDay(today));
+        const dueMatch =
+            dueFilter === 'all' ? true :
+            dueFilter === 'today' ? isToday :
+            /* due */ (isToday || isOverdue);
+
+        return statusMatch && priorityMatch && assigneeMatch && dueMatch;
     });
 
     return (
@@ -180,6 +191,16 @@ export function TasksPage() {
                                 <SelectItem value="High">High</SelectItem>
                                 <SelectItem value="Medium">Medium</SelectItem>
                                 <SelectItem value="Low">Low</SelectItem>
+                            </SelectContent>
+                        </Select>
+                        <Select value={dueFilter} onValueChange={(v: 'all' | 'today' | 'due') => setDueFilter(v)}>
+                            <SelectTrigger className="w-[180px]">
+                                <SelectValue placeholder="Filter by due date" />
+                            </SelectTrigger>
+                            <SelectContent>
+                                <SelectItem value="all">All Dates</SelectItem>
+                                <SelectItem value="today">Today</SelectItem>
+                                <SelectItem value="due">Due (Today or Earlier)</SelectItem>
                             </SelectContent>
                         </Select>
                     </div>
