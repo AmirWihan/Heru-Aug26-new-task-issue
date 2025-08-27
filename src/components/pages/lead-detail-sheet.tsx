@@ -22,6 +22,7 @@ import { Checkbox } from "../ui/checkbox";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Separator } from "@/components/ui/separator";
 import { IntakeScoreQuestionnaire } from "../intake-score-questionnaire";
+import { calculateFsw } from "@/lib/fsw";
 
 interface LeadDetailSheetProps {
     lead: ClientLead;
@@ -109,6 +110,7 @@ export function LeadDetailSheet({ lead, isOpen, onOpenChange, onConvert }: LeadD
     const [activityKind, setActivityKind] = useState<'all'|'Call'|'Email'|'Note'>('all');
     const [isEditOpen, setIsEditOpen] = useState(false);
     const [isOwnerOpen, setIsOwnerOpen] = useState(false);
+    const [isAssignOpen, setIsAssignOpen] = useState(false);
     const [editName, setEditName] = useState(lead.name);
     const [editCompany, setEditCompany] = useState(lead.company || '');
     const [editEmail, setEditEmail] = useState(lead.email || '');
@@ -131,8 +133,18 @@ export function LeadDetailSheet({ lead, isOpen, onOpenChange, onConvert }: LeadD
     const [followUpTaskDueDate, setFollowUpTaskDueDate] = useState("");
     const [followUpTaskPriority, setFollowUpTaskPriority] = useState<Task['priority']>('Medium');
 
+    // Dedicated Assign Task dialog state
+    const [assignTaskTitle, setAssignTaskTitle] = useState("");
+    const [assignTaskAssignee, setAssignTaskAssignee] = useState("");
+    const [assignTaskDueDate, setAssignTaskDueDate] = useState("");
+    const [assignTaskPriority, setAssignTaskPriority] = useState<Task['priority']>('Medium');
+
     const internalTeam = teamMembers.filter(member => member.type === 'legal');
     const leadTasks = (useGlobalData().tasks || []).filter(t => t.client?.id === lead.id);
+    // Debug render log for this lead's tasks
+    useEffect(() => {
+        try { console.log('[LeadDetailSheet] render for lead', lead.id, 'tasks count:', leadTasks.length); } catch {}
+    }, [lead.id, leadTasks.length]);
     const now = new Date();
     const upcomingTasks = leadTasks.filter(t => t.dueDate && new Date(t.dueDate) >= now).sort((a,b)=> new Date(a.dueDate||'').getTime() - new Date(b.dueDate||'').getTime());
     const overdueTasks = leadTasks.filter(t => t.dueDate && new Date(t.dueDate) < now).sort((a,b)=> new Date(b.dueDate||'').getTime() - new Date(a.dueDate||'').getTime());
@@ -300,6 +312,44 @@ export function LeadDetailSheet({ lead, isOpen, onOpenChange, onConvert }: LeadD
         }
     };
 
+    // Display score should reflect live edits when editing; otherwise use saved score
+    const currentScore: number | undefined = (isEditingIntake && typeof intakeScore === 'number')
+      ? intakeScore
+      : (typeof lead.intake?.score === 'number' ? lead.intake.score : undefined);
+
+    // FST (Federal Skilled Trades) simple score from available fields
+    const getClbLevel = (clb?: string): number => {
+      const m: Record<string, number> = { clb4: 4, clb5: 5, clb6: 6, clb7: 7, clb8: 8, clb9: 9, clb10: 10 };
+      return clb && m[clb] ? m[clb] : 0;
+    };
+    const src = isEditingIntake ? {
+      languageClb: intakeAnswers.languageClb as string,
+      workYears: typeof intakeAnswers.workYears === 'number' ? intakeAnswers.workYears : 0,
+      workInCanadaYears: typeof intakeAnswers.workInCanadaYears === 'number' ? intakeAnswers.workInCanadaYears : 0,
+      jobOffer: !!intakeAnswers.jobOffer,
+      inCanada: !!intakeAnswers.inCanada,
+      visaStatus: intakeAnswers.visaStatus as string,
+    } : {
+      languageClb: (lead.intake?.data as any)?.languageClb as string,
+      workYears: typeof (lead.intake?.data as any)?.workYears === 'number' ? (lead.intake?.data as any).workYears : 0,
+      workInCanadaYears: typeof (lead.intake?.data as any)?.workInCanadaYears === 'number' ? (lead.intake?.data as any).workInCanadaYears : 0,
+      jobOffer: !!(lead.intake?.data as any)?.jobOffer,
+      inCanada: !!(lead.intake?.data as any)?.inCanada,
+      visaStatus: (lead.intake?.data as any)?.visaStatus as string,
+    };
+    const fstLangOk = getClbLevel(src.languageClb) >= 5; // simplified overall CLB check
+    const fstWorkOk = (src.workYears || 0) >= 2;
+    const fstOfferOrCA = !!src.jobOffer || (src.workInCanadaYears || 0) >= 1;
+    const fstEligible = fstLangOk && fstWorkOk && fstOfferOrCA;
+    const fstScore = Math.min(
+      0
+      + (fstWorkOk ? 40 : Math.min((src.workYears || 0) * 20, 40))
+      + (getClbLevel(src.languageClb) >= 5 ? 30 : Math.max(getClbLevel(src.languageClb) - 3, 0) * 5)
+      + (src.workInCanadaYears >= 1 ? 10 : 0)
+      + (src.jobOffer ? 20 : 0),
+      100
+    );
+
     const setStage = (stage: ClientLead['status']) => {
         setStatusLocal(stage); // immediate UI feedback
         const updatedLead: ClientLead = { ...lead, status: stage };
@@ -405,6 +455,32 @@ export function LeadDetailSheet({ lead, isOpen, onOpenChange, onConvert }: LeadD
         toast({ title: 'Owner changed', description: `${lead.name} is now owned by ${owner.name}.` });
     };
 
+    const handleAssignTaskSave = () => {
+        if (!assignTaskTitle || !assignTaskAssignee || !assignTaskDueDate) {
+            toast({ title: 'Error', description: 'Please fill out Title, Assignee and Due Date.', variant: 'destructive' });
+            return;
+        }
+        const assignee = teamMembers.find(m => m.id.toString() === assignTaskAssignee);
+        if (!assignee) {
+            toast({ title: 'Error', description: 'Selected assignee not found.', variant: 'destructive' });
+            return;
+        }
+        const newTask: Task = {
+            id: Date.now(),
+            title: assignTaskTitle,
+            client: { id: lead.id, name: lead.name, avatar: lead.avatar || '' },
+            assignedTo: { name: assignee.name, avatar: assignee.avatar },
+            dueDate: assignTaskDueDate,
+            priority: assignTaskPriority,
+            status: 'To Do',
+        };
+        try { console.log('[LeadDetailSheet] addTask()', newTask); } catch {}
+        addTask(newTask);
+        setIsAssignOpen(false);
+        setAssignTaskTitle(""); setAssignTaskAssignee(""); setAssignTaskDueDate(""); setAssignTaskPriority('Medium');
+        toast({ title: 'Task Assigned', description: `Task assigned to ${assignee.name} for ${lead.name}.` });
+    };
+
     const logWhatsAppMessage = () => {
         if (!whatsAppMessage.trim()) return;
         const newActivity = {
@@ -457,6 +533,7 @@ export function LeadDetailSheet({ lead, isOpen, onOpenChange, onConvert }: LeadD
                 priority: followUpTaskPriority,
                 status: 'To Do',
             };
+            try { console.log('[LeadDetailSheet] addTask() follow-up', newTask); } catch {}
             addTask(newTask); // Add to global tasks
         }
 
@@ -477,16 +554,15 @@ export function LeadDetailSheet({ lead, isOpen, onOpenChange, onConvert }: LeadD
         setCreateFollowUpTask(false);
         setFollowUpTaskTitle('');
         setFollowUpTaskAssignee('');
-        setFollowUpTaskDueDate('');
-        setFollowUpTaskPriority('Medium');
     };
 
     return (
-  <div className="flex h-full">
+      <>
+      <div className="flex h-full">
     {/* Sidebar - always visible, styled like HubSpot */}
     <aside className="w-[320px] min-w-[260px] max-w-xs flex-shrink-0 border-r bg-white/95 p-6 flex flex-col gap-4 shadow-sm z-10">
       <div className="flex flex-col items-center gap-3">
-        <Avatar className={`w-20 h-20 ring-2 ${getScoreRingClasses(lead.intake?.score)} rounded-full`}>
+        <Avatar className={`w-20 h-20 ring-2 ${getScoreRingClasses(currentScore)} rounded-full`}>
           <AvatarImage src={lead.avatar} />
           <AvatarFallback><User className="h-10 w-10 text-muted-foreground"/></AvatarFallback>
         </Avatar>
@@ -494,8 +570,8 @@ export function LeadDetailSheet({ lead, isOpen, onOpenChange, onConvert }: LeadD
           <div className="text-lg font-semibold">{lead.name}</div>
           <div className="flex items-center justify-center gap-2 mt-1">
             <Badge className={getStatusClasses(statusLocal)}>{statusLocal}</Badge>
-            {typeof (lead.intake?.score) === 'number' && (
-              <Badge className={getScoreBadgeClasses(lead.intake?.score)}>Score: {lead.intake?.score}</Badge>
+            {typeof currentScore === 'number' && (
+              <Badge className={getScoreBadgeClasses(currentScore)}>Score: {currentScore}</Badge>
             )}
           </div>
         </div>
@@ -514,11 +590,12 @@ export function LeadDetailSheet({ lead, isOpen, onOpenChange, onConvert }: LeadD
         )}
       </div>
       <div className="mt-4 flex flex-col gap-2">
-        {/* Actions: Edit, Follow, WhatsApp, etc. */}
+        {/* Actions: Change Owner, Edit, Assign Task, Follow, WhatsApp, Convert */}
+        <Button variant="outline" onClick={() => setIsOwnerOpen(true)} size="sm" className="w-full">Change Owner</Button>
+        <Button variant="outline" onClick={() => setIsAssignOpen(true)} size="sm" className="w-full">Assign Task</Button>
         <Button variant="outline" onClick={() => setIsEditOpen(true)} size="sm" className="w-full">Edit Lead</Button>
         <Button variant={isFollowing ? "default" : "outline"} onClick={() => setIsFollowing(f => !f)} size="sm" className="w-full">{isFollowing ? "Following" : "Follow"}</Button>
         <Button variant="outline" onClick={openWhatsApp} size="sm" className="w-full">WhatsApp</Button>
-        <Button variant="outline" onClick={() => setIsOwnerOpen(true)} size="sm" className="w-full">Change Owner</Button>
         <Button variant="outline" onClick={() => onConvert(lead.id)} size="sm" className="w-full">Convert to Client</Button>
       </div>
     </aside>
@@ -533,16 +610,17 @@ export function LeadDetailSheet({ lead, isOpen, onOpenChange, onConvert }: LeadD
       {/* Score Ring */}
       <div className="flex flex-col items-center justify-center">
         <div className={`relative flex items-center justify-center w-24 h-24 rounded-full border-8 
-          ${typeof lead.intake?.score === 'number' && lead.intake.score >= 45 ? 'border-emerald-400' :
-            typeof lead.intake?.score === 'number' && lead.intake.score >= 25 ? 'border-amber-400' :
+          ${typeof currentScore === 'number' && currentScore >= 45 ? 'border-emerald-400' :
+            typeof currentScore === 'number' && currentScore >= 25 ? 'border-amber-400' :
             'border-rose-400'}
           bg-white shadow-inner`}
         >
           <span className="text-3xl font-bold">
-            {typeof lead.intake?.score === 'number' ? lead.intake.score : '--'}
+            {typeof currentScore === 'number' ? currentScore : '--'}
           </span>
         </div>
         <span className="mt-2 text-sm font-medium text-muted-foreground">Immigration Score</span>
+        <span className="mt-1 text-xs text-muted-foreground text-center max-w-[260px]">Heru screening score (0–100) based on FSW factors: age, education, language, work experience. Higher is better; not an official IRCC score.</span>
       </div>
       {/* AI Possibility Calculator */}
       <div className="flex flex-col items-center">
@@ -550,12 +628,12 @@ export function LeadDetailSheet({ lead, isOpen, onOpenChange, onConvert }: LeadD
           let aiLabel = 'Unknown';
           let aiColor = 'bg-muted text-muted-foreground';
           let aiPercent = '--';
-          if (typeof lead.intake?.score === 'number') {
-            if (lead.intake.score >= 45) {
+          if (typeof currentScore === 'number') {
+            if (currentScore >= 45) {
               aiLabel = 'High Possibility';
               aiColor = 'bg-emerald-100 text-emerald-800 border border-emerald-300';
               aiPercent = '80%';
-            } else if (lead.intake.score >= 25) {
+            } else if (currentScore >= 25) {
               aiLabel = 'Medium Possibility';
               aiColor = 'bg-amber-100 text-amber-800 border border-amber-300';
               aiPercent = '40%';
@@ -569,7 +647,8 @@ export function LeadDetailSheet({ lead, isOpen, onOpenChange, onConvert }: LeadD
             <div className="flex flex-col items-center">
               <span className={`px-4 py-2 rounded-full text-lg font-semibold mb-1 ${aiColor}`}>{aiLabel}</span>
               <span className="text-2xl font-bold">{aiPercent}</span>
-              <span className="text-xs text-muted-foreground">AI Conversion Probability</span>
+              <span className="text-xs text-muted-foreground">FSW PR Eligibility Probability</span>
+              <span className="mt-1 text-xs text-muted-foreground text-center max-w-[300px]">Estimated likelihood of qualifying for Canada PR via the Federal Skilled Worker (FSW) program based on your answers. This is an estimate, not a guarantee.</span>
               {typeof lead.intake?.score === 'number' && !showQuestionnaire && (
                 <div className="mt-2">
                   <Button size="sm" variant="outline" onClick={() => setShowQuestionnaire(true)}>Retake Screening</Button>
@@ -580,7 +659,98 @@ export function LeadDetailSheet({ lead, isOpen, onOpenChange, onConvert }: LeadD
         })()}
       </div>
     </div>
+    {/* FSW Eligibility (67-point) */}
+    {(() => {
+      const data = isEditingIntake ? {
+        age: typeof intakeAnswers.age === 'number' ? intakeAnswers.age : undefined,
+        education: intakeAnswers.education,
+        languageClb: intakeAnswers.languageClb,
+        frenchClb: intakeAnswers.frenchClb,
+        workYears: typeof intakeAnswers.workYears === 'number' ? intakeAnswers.workYears : undefined,
+        workInCanadaYears: typeof intakeAnswers.workInCanadaYears === 'number' ? intakeAnswers.workInCanadaYears : undefined,
+        jobOffer: intakeAnswers.jobOffer,
+        relativesInCanada: intakeAnswers.relativesInCanada,
+        maritalStatus: intakeAnswers.maritalStatus,
+        spouseLanguageClb: intakeAnswers.spouseLanguageClb,
+        spouseEducation: intakeAnswers.spouseEducation,
+        canadianStudy: false,
+      } : {
+        age: typeof (lead.intake?.data as any)?.age === 'number' ? (lead.intake?.data as any).age : undefined,
+        education: (lead.intake?.data as any)?.education,
+        languageClb: (lead.intake?.data as any)?.languageClb,
+        frenchClb: (lead.intake?.data as any)?.frenchClb,
+        workYears: typeof (lead.intake?.data as any)?.workYears === 'number' ? (lead.intake?.data as any).workYears : undefined,
+        workInCanadaYears: typeof (lead.intake?.data as any)?.workInCanadaYears === 'number' ? (lead.intake?.data as any).workInCanadaYears : undefined,
+        jobOffer: Boolean((lead.intake?.data as any)?.jobOffer),
+        relativesInCanada: Boolean((lead.intake?.data as any)?.relativesInCanada),
+        maritalStatus: (lead.intake?.data as any)?.maritalStatus,
+        spouseLanguageClb: (lead.intake?.data as any)?.spouseLanguageClb,
+        spouseEducation: (lead.intake?.data as any)?.spouseEducation,
+        canadianStudy: false,
+      };
+      const fsw = calculateFsw(data as any);
+      return (
+        <div className="mt-6 p-4 rounded-lg border bg-muted/40">
+          <div className="flex items-center justify-between">
+            <div>
+              <h4 className="font-semibold">FSW Eligibility (out of 100)</h4>
+              <p className="text-xs text-muted-foreground">Exact-style 67-point pass threshold with IRCC-like categories.</p>
+            </div>
+            <div className="text-right">
+              <div className="text-2xl font-bold">{fsw.total}</div>
+              <span className={`text-xs px-2 py-1 rounded-full border ${fsw.eligible ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-rose-100 text-rose-800 border-rose-300'}`}>{fsw.eligible ? 'Eligible (≥67)' : 'Not Eligible (<67)'}</span>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3 text-sm">
+            <div className="p-3 rounded-md bg-background border"><div className="font-medium">Age</div><div className="text-muted-foreground">{fsw.breakdown.age} pts</div></div>
+            <div className="p-3 rounded-md bg-background border"><div className="font-medium">Education</div><div className="text-muted-foreground">{fsw.breakdown.education} pts</div></div>
+            <div className="p-3 rounded-md bg-background border"><div className="font-medium">Language</div><div className="text-muted-foreground">{fsw.breakdown.language} pts</div></div>
+            <div className="p-3 rounded-md bg-background border"><div className="font-medium">Foreign Work</div><div className="text-muted-foreground">{fsw.breakdown.workExperience} pts</div></div>
+            <div className="p-3 rounded-md bg-background border"><div className="font-medium">Arranged Employment</div><div className="text-muted-foreground">{fsw.breakdown.arrangedEmployment} pts</div></div>
+            <div className="p-3 rounded-md bg-background border"><div className="font-medium">Adaptability</div><div className="text-muted-foreground">{fsw.breakdown.adaptability} pts</div></div>
+          </div>
+          {fsw.notes.length > 0 && (
+            <ul className="list-disc pl-5 text-xs text-muted-foreground mt-3 space-y-1">
+              {fsw.notes.slice(0,3).map((n, i) => <li key={i}>{n}</li>)}
+            </ul>
+          )}
+        </div>
+      );
+    })()}
     {/* Intake edit form */}
+    {/* FST Trades Screening */}
+    <div className="mt-4 p-4 rounded-lg border bg-muted/40">
+      <div className="flex items-center justify-between">
+        <div>
+          <h4 className="font-semibold">FST (Trades) Screening</h4>
+          <p className="text-xs text-muted-foreground">Internal 0–100 score for the Federal Skilled Trades program based on language, trade experience, and job offer/Canadian experience.</p>
+        </div>
+        <div className="text-right">
+          <div className="text-2xl font-bold">{fstScore}</div>
+          <span className={`text-xs px-2 py-1 rounded-full border ${fstEligible ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-rose-100 text-rose-800 border-rose-300'}`}>{fstEligible ? 'Meets Core Criteria' : 'Does Not Meet Criteria'}</span>
+        </div>
+      </div>
+      <div className="mt-3 flex flex-col items-center">
+        {(() => {
+          let label = 'Unknown';
+          let color = 'bg-muted text-muted-foreground';
+          let pct = '--';
+          if (typeof fstScore === 'number') {
+            if (fstScore >= 70) { label = 'High Possibility'; color = 'bg-emerald-100 text-emerald-800 border border-emerald-300'; pct = '80%'; }
+            else if (fstScore >= 40) { label = 'Medium Possibility'; color = 'bg-amber-100 text-amber-800 border border-amber-300'; pct = '40%'; }
+            else { label = 'Low Possibility'; color = 'bg-rose-100 text-rose-800 border border-rose-300'; pct = '10%'; }
+          }
+          return (
+            <div className="flex flex-col items-center">
+              <span className={`px-4 py-1.5 rounded-full text-sm font-semibold mb-1 ${color}`}>{label}</span>
+              <span className="text-lg font-bold">{pct}</span>
+              <span className="text-xs text-muted-foreground">FST PR Eligibility Probability</span>
+              <span className="mt-1 text-xs text-muted-foreground text-center max-w-[420px]">Estimated likelihood of qualifying for Canada PR via the Federal Skilled Trades (FST) program. Core requirements include language (CLB 5 speaking/listening, CLB 4 reading/writing), at least 2 years skilled trade experience in the last 5 years, and a valid job offer or certificate of qualification. This is an estimate, not a guarantee.</span>
+            </div>
+          );
+        })()}
+      </div>
+    </div>
     <div className="w-full mt-4">
       {!isEditingIntake && (
         <div className="flex gap-2">
@@ -708,5 +878,122 @@ export function LeadDetailSheet({ lead, isOpen, onOpenChange, onConvert }: LeadD
       </div>
     </main>
   </div>
+  {/* Dialogs */}
+  <Dialog open={isEditOpen} onOpenChange={setIsEditOpen}>
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>Edit Lead</DialogTitle>
+        <DialogDescription>Update contact and company information.</DialogDescription>
+      </DialogHeader>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 py-2">
+        <div>
+          <Label>Name</Label>
+          <Input className="mt-1" value={editName} onChange={e => setEditName(e.target.value)} />
+        </div>
+        <div>
+          <Label>Company</Label>
+          <Input className="mt-1" value={editCompany} onChange={e => setEditCompany(e.target.value)} />
+        </div>
+        <div>
+          <Label>Email</Label>
+          <Input className="mt-1" type="email" value={editEmail} onChange={e => setEditEmail(e.target.value)} />
+        </div>
+        <div>
+          <Label>Phone</Label>
+          <Input className="mt-1" value={editPhone} onChange={e => setEditPhone(e.target.value)} />
+        </div>
+        <div>
+          <Label>Source</Label>
+          <Input className="mt-1" value={editSource} onChange={e => setEditSource(e.target.value)} />
+        </div>
+        <div>
+          <Label>Owner</Label>
+          <Select value={editOwnerName} onValueChange={(v) => setEditOwnerName(v)}>
+            <SelectTrigger className="mt-1"><SelectValue placeholder="Select owner"/></SelectTrigger>
+            <SelectContent>
+              {teamMembers.map(m => (
+                <SelectItem key={m.id} value={m.name}>{m.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+      <DialogFooter>
+        <Button variant="outline" onClick={() => setIsEditOpen(false)}>Cancel</Button>
+        <Button onClick={handleEditSave}>Save</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+
+  <Dialog open={isOwnerOpen} onOpenChange={setIsOwnerOpen}>
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>Change Owner</DialogTitle>
+        <DialogDescription>Assign a new owner for this lead.</DialogDescription>
+      </DialogHeader>
+      <div className="space-y-2 py-2">
+        <Label>Owner</Label>
+        <Select value={editOwnerName} onValueChange={(v) => setEditOwnerName(v)}>
+          <SelectTrigger className="mt-1"><SelectValue placeholder="Select owner"/></SelectTrigger>
+          <SelectContent>
+            {teamMembers.map(m => (
+              <SelectItem key={m.id} value={m.name}>{m.name}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      <DialogFooter>
+        <Button variant="outline" onClick={() => setIsOwnerOpen(false)}>Cancel</Button>
+        <Button onClick={handleOwnerSave}>Save</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+
+  <Dialog open={isAssignOpen} onOpenChange={setIsAssignOpen}>
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>Assign Task</DialogTitle>
+        <DialogDescription>Create a task and assign it to a team member.</DialogDescription>
+      </DialogHeader>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 py-2">
+        <div className="md:col-span-2">
+          <Label>Title</Label>
+          <Input className="mt-1" value={assignTaskTitle} onChange={e => setAssignTaskTitle(e.target.value)} placeholder="e.g., Call lead for screening" />
+        </div>
+        <div>
+          <Label>Assignee</Label>
+          <Select value={assignTaskAssignee} onValueChange={(v) => setAssignTaskAssignee(v)}>
+            <SelectTrigger className="mt-1"><SelectValue placeholder="Select assignee"/></SelectTrigger>
+            <SelectContent>
+              {teamMembers.map(m => (
+                <SelectItem key={m.id} value={m.id.toString()}>{m.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
+          <Label>Due Date</Label>
+          <Input className="mt-1" type="date" value={assignTaskDueDate} onChange={e => setAssignTaskDueDate(e.target.value)} />
+        </div>
+        <div>
+          <Label>Priority</Label>
+          <Select value={assignTaskPriority} onValueChange={(v: any) => setAssignTaskPriority(v)}>
+            <SelectTrigger className="mt-1"><SelectValue placeholder="Select priority"/></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="Low">Low</SelectItem>
+              <SelectItem value="Medium">Medium</SelectItem>
+              <SelectItem value="High">High</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+      <DialogFooter>
+        <Button variant="outline" onClick={() => setIsAssignOpen(false)}>Cancel</Button>
+        <Button onClick={handleAssignTaskSave}>Assign</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+
+  </>
 );
 }

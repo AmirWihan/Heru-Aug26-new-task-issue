@@ -24,7 +24,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { documentCategories, documents as documentTemplates, activityTypes } from "@/lib/data";
+import { documentCategories, documents as documentTemplates, activityTypes, teamMembers } from "@/lib/data";
 import { useToast } from "@/hooks/use-toast";
 import { Textarea } from "../ui/textarea";
 import { Checkbox } from "../ui/checkbox";
@@ -38,6 +38,9 @@ import { DocumentViewer } from "@/components/document-viewer";
 import { ApplicationProgress } from "@/components/application-progress";
 import { LeadStatusProgress } from "@/components/lead-status-progress";
 import { IntakeScoreQuestionnaire } from "../intake-score-questionnaire";
+import { firestore, isFirebaseEnabled } from "@/lib/firebase";
+import { addDoc, collection, onSnapshot, orderBy, query, serverTimestamp, Timestamp } from 'firebase/firestore';
+import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from "@/components/ui/tooltip";
 
 // Discriminated union type for party
 export type Party = (Client & { partyType: 'client' }) | (ClientLead & { partyType: 'lead' });
@@ -92,6 +95,105 @@ export const PartyProfile: React.FC<PartyProfileProps> = ({ party, onUpdateParty
     }
   };
 
+  // Communications: simple WhatsApp chatbox state
+  type ChatMessage = { id: number; from: 'me' | 'lead'; text: string; at: string };
+  const [waChatInput, setWaChatInput] = useState('');
+  const [waChatHistory, setWaChatHistory] = useState<ChatMessage[]>([]);
+  const [waEnabled, setWaEnabled] = useState<boolean>(true);
+  const { getCurrentWorkspaceKey } = useGlobalData?.() || ({} as any);
+  const normalizePhoneForWa = (p?: string) => (p || '').replace(/\D/g, ''); // wa.me expects digits only w/ country code
+  const waNumber = normalizePhoneForWa(party.phone);
+  const canSendWhatsApp = waNumber.length >= 8 && waChatInput.trim().length > 0; // naive check
+  // Load WA integration toggle from settings (per workspace)
+  useEffect(() => {
+    try {
+      const wsKey = typeof getCurrentWorkspaceKey === 'function' ? getCurrentWorkspaceKey() : 'platform';
+      const raw = localStorage.getItem(`integrations:whatsapp:${wsKey}`);
+      if (raw) {
+        const cfg = JSON.parse(raw);
+        const isConfigured = !!cfg?.accessToken && !!cfg?.businessPhone;
+        setWaEnabled(cfg?.enabled !== false && isConfigured);
+      } else {
+        setWaEnabled(false);
+      }
+    } catch {
+      setWaEnabled(false);
+    }
+  }, [getCurrentWorkspaceKey]);
+  // Subscribe to Firestore chat if enabled
+  useEffect(() => {
+    if (!isFirebaseEnabled || !firestore) return;
+    const leadId = (party as any).id ?? party.name;
+    const colRef = collection(firestore, 'leads', String(leadId), 'messages');
+    const q = query(colRef, orderBy('createdAt', 'asc'));
+    const unsub = onSnapshot(
+      q,
+      {
+        next: (snap) => {
+          const msgs: ChatMessage[] = [];
+          snap.forEach(doc => {
+            const d = doc.data() as any;
+            const ts: Timestamp | undefined = d.createdAt;
+            msgs.push({
+              id: d.id || Number(doc.id) || Date.now(),
+              from: d.from === 'lead' ? 'lead' : 'me',
+              text: d.text || '',
+              at: ts ? new Date(ts.seconds * 1000).toISOString().slice(0, 16).replace('T', ' ') : (d.at || ''),
+            });
+          });
+          setWaChatHistory(msgs);
+        },
+        error: (err) => {
+          console.warn('Firestore messages listener error', err);
+        },
+      }
+    );
+    return () => unsub();
+  }, [party, firestore]);
+  const sendWhatsApp = async () => {
+    if (!canSendWhatsApp) return;
+    const text = waChatInput.trim();
+    // optimistic append to local history
+    const now = format(new Date(), 'yyyy-MM-dd HH:mm');
+    const optimistic: ChatMessage = { id: Date.now(), from: 'me', text, at: now };
+    setWaChatHistory(prev => [...prev, optimistic]);
+    // persist to Firestore if available
+    if (isFirebaseEnabled && firestore) {
+      try {
+        const leadId = (party as any).id ?? party.name;
+        const colRef = collection(firestore, 'leads', String(leadId), 'messages');
+        await addDoc(colRef, {
+          id: optimistic.id,
+          from: 'me',
+          text,
+          createdAt: serverTimestamp(),
+        });
+      } catch (e) {
+        console.warn('Failed to persist WhatsApp message to Firestore', e);
+      }
+    }
+    try {
+      if (waEnabled) {
+        await fetch('/api/whatsapp/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ to: waNumber, text, leadId: (party as any).id ?? party.name, leadName: party.name }),
+        });
+      } else {
+        const encoded = encodeURIComponent(text);
+        const url = `https://wa.me/${waNumber}?text=${encoded}`;
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+    } catch {
+      // fallback to wa.me on error
+      const encoded = encodeURIComponent(text);
+      const url = `https://wa.me/${waNumber}?text=${encoded}`;
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } finally {
+      setWaChatInput('');
+    }
+  };
+
   // Local docs state for leads (clients use their own docs)
   const [leadDocs, setLeadDocs] = useState<ClientDocument[]>(() => (party as any).documents || []);
   const [selectedDocId, setSelectedDocId] = useState<number | null>(null);
@@ -107,7 +209,7 @@ export const PartyProfile: React.FC<PartyProfileProps> = ({ party, onUpdateParty
   const [newTaskTitle, setNewTaskTitle] = useState('');
   const [newTaskDue, setNewTaskDue] = useState<string>('');
   const [newTaskPriority, setNewTaskPriority] = useState<Task['priority']>('Medium');
-  const { userProfile } = useGlobalData?.() || ({} as any);
+  const { userProfile, tasks: globalTasks, addTask, updateTask } = useGlobalData?.() || ({} as any);
 
   // Lead activity log form state
   const [newActivityType, setNewActivityType] = useState<'Call' | 'Email' | 'Note'>('Email');
@@ -134,8 +236,11 @@ export const PartyProfile: React.FC<PartyProfileProps> = ({ party, onUpdateParty
 
   const tasks: Task[] = useMemo(() => {
     if (party.partyType === 'client') return ((party as Client).tasks) || [];
-    return leadTasks;
-  }, [party, leadTasks]);
+    // For leads, show tasks from GLOBAL tasks filtered by this lead id
+    const pid = (party as any).id;
+    const list: Task[] = Array.isArray(globalTasks) ? globalTasks.filter(t => t?.client?.id === pid) : [];
+    return list;
+  }, [party, globalTasks]);
 
   const updateDocStatus = (docId: number, status: ClientDocument['status']) => {
     const updater = (arr: ClientDocument[]) => arr.map(d => d.id === docId ? { ...d, status } : d);
@@ -152,10 +257,21 @@ export const PartyProfile: React.FC<PartyProfileProps> = ({ party, onUpdateParty
   const [newDocCategory, setNewDocCategory] = useState('');
   const [newDocType, setNewDocType] = useState<'form' | 'supporting'>('supporting');
   const [newDocUrl, setNewDocUrl] = useState('');
+  // Local file selection for lead uploads
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFileName, setSelectedFileName] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const canUploadDoc = useMemo(() => {
+    const hasTitle = newDocTitle.trim().length > 0;
+    const hasSource = !!selectedFile || newDocUrl.trim().length > 0;
+    return hasTitle && hasSource;
+  }, [newDocTitle, selectedFile, newDocUrl]);
 
   const addLeadDocument = () => {
     if (party.partyType !== 'lead') return;
     if (!newDocTitle.trim()) return;
+    // create an object URL if a file is selected (for local preview)
+    const objectUrl = selectedFile ? URL.createObjectURL(selectedFile) : undefined;
     const newDoc: ClientDocument = {
       id: Date.now(),
       title: newDocTitle.trim(),
@@ -163,13 +279,17 @@ export const PartyProfile: React.FC<PartyProfileProps> = ({ party, onUpdateParty
       dateAdded: format(new Date(), 'yyyy-MM-dd'),
       status: 'Uploaded',
       type: newDocType,
-      url: newDocUrl || undefined,
+      url: newDocUrl || objectUrl || undefined,
     };
     setLeadDocs(prev => [newDoc, ...prev]);
+    // auto-open viewer for the newly added document
+    setViewingDocument(newDoc);
     setNewDocTitle('');
     setNewDocCategory('');
     setNewDocType('supporting');
     setNewDocUrl('');
+    setSelectedFile(null);
+    setSelectedFileName('');
   };
 
   const [editingDocId, setEditingDocId] = useState<number | null>(null);
@@ -222,6 +342,37 @@ export const PartyProfile: React.FC<PartyProfileProps> = ({ party, onUpdateParty
 
   // Local toggle to show questionnaire even if a score exists
   const [showQuestionnaire, setShowQuestionnaire] = useState(false);
+
+  // --- FST (Federal Skilled Trades) derived metrics from intake answers ---
+  const intakeAnswers: Record<string, any> = useMemo(() => (
+    ((party as any).intake?.answers) || {}
+  ), [party]);
+
+  const getClbLevel = (clb?: string): number => {
+    const map: Record<string, number> = { CLB4: 4, CLB5: 5, CLB6: 6, CLB7: 7, CLB8: 8, CLB9: 9, CLB10: 10 };
+    const key = String(clb || '').toUpperCase();
+    return map[key] || 0;
+  };
+
+  const fst = useMemo(() => {
+    const englishClb = getClbLevel(intakeAnswers.englishClb);
+    const workYears = Number(intakeAnswers.work || 0);
+    const canadianWorkYears = Number(intakeAnswers.canadianWorkYears || 0);
+    const jobOffer = intakeAnswers.jobOffer === true || intakeAnswers.jobOffer === 'Yes';
+    const langOk = englishClb >= 5; // simplified: overall CLB >=5
+    const workOk = workYears >= 2;
+    const offerOrCA = jobOffer || canadianWorkYears >= 1;
+    const eligible = langOk && workOk && offerOrCA;
+    const score = Math.min(
+      0
+      + (workOk ? 40 : Math.min(workYears * 20, 40))
+      + (englishClb >= 5 ? 30 : Math.max(englishClb - 3, 0) * 5)
+      + (canadianWorkYears >= 1 ? 10 : 0)
+      + (jobOffer ? 20 : 0),
+      100
+    );
+    return { score, eligible };
+  }, [intakeAnswers]);
 
   return (
     <div className="animate-fade">
@@ -362,8 +513,64 @@ export const PartyProfile: React.FC<PartyProfileProps> = ({ party, onUpdateParty
               {/* Intake Questionnaire for leads before AI Lead Score */}
               {party.partyType === 'lead' && (!(party as any).intake?.score || showQuestionnaire) && (
                 <IntakeScoreQuestionnaire
-                  onScore={(score, answers) => {
-                    const updated = { ...party, intake: { ...((party as any).intake || {}), score, answers } };
+                  onScore={async (score, answers) => {
+                    // Update intake first
+                    let updated: any = { ...party, intake: { ...((party as any).intake || {}), score, answers } };
+                    try {
+                      // Build CRS input from answers
+                      const marital = (answers.maritalStatus || '').toString().toLowerCase() === 'married' ? 'married' : 'single';
+                      const studiedInCanada = (answers.canadianStudy === true || answers.canadianStudy === 'Yes') ? 'yes' : 'no';
+                      const hasJobOffer = (answers.jobOffer === true || answers.jobOffer === 'Yes') ? 'yes' : 'no';
+                      const hasPNP = (answers.provincialNomination === true || answers.provincialNomination === 'Yes') ? 'yes' : 'no';
+                      const hasSibling = (answers.adaptability === 'Yes') ? 'yes' : 'no';
+                      const firstLang = (answers.firstLanguage || 'English').toString().toLowerCase() === 'french' ? 'french' : 'english';
+                      const englishScores = (answers.englishAssessment === 'IELTS') ? {
+                        listening: Number(answers.ieltsListening || 0),
+                        reading: Number(answers.ieltsReading || 0),
+                        writing: Number(answers.ieltsWriting || 0),
+                        speaking: Number(answers.ieltsSpeaking || 0),
+                      } : undefined;
+                      const frenchScores = (typeof answers.frenchListening === 'number' && typeof answers.frenchReading === 'number' && typeof answers.frenchWriting === 'number' && typeof answers.frenchSpeaking === 'number') ? {
+                        listening: Number(answers.frenchListening || 0),
+                        reading: Number(answers.frenchReading || 0),
+                        writing: Number(answers.frenchWriting || 0),
+                        speaking: Number(answers.frenchSpeaking || 0),
+                      } : undefined;
+                      const spouseBlock = (answers.maritalStatus === 'Married' && (answers.spouseEducation || answers.spouseCanadianWorkYears || answers.spouseListening != null)) ? {
+                        educationLevel: answers.spouseEducation || '',
+                        canadianWorkExperience: Number(answers.spouseCanadianWorkYears || 0),
+                        firstLanguageScores: (typeof answers.spouseListening === 'number' && typeof answers.spouseReading === 'number' && typeof answers.spouseWriting === 'number' && typeof answers.spouseSpeaking === 'number') ? {
+                          listening: Number(answers.spouseListening || 0),
+                          reading: Number(answers.spouseReading || 0),
+                          writing: Number(answers.spouseWriting || 0),
+                          speaking: Number(answers.spouseSpeaking || 0),
+                        } : { listening: 0, reading: 0, writing: 0, speaking: 0 },
+                      } : undefined;
+
+                      const crsInput = {
+                        maritalStatus: marital,
+                        age: Number(answers.age || 0),
+                        educationLevel: answers.education || '',
+                        studiedInCanada,
+                        canadianWorkExperience: Number(answers.canadianWorkYears || 0),
+                        foreignWorkExperience: Number(answers.work || 0),
+                        firstLanguage: firstLang,
+                        englishScores,
+                        frenchScores,
+                        spouse: spouseBlock,
+                        hasJobOffer,
+                        hasProvincialNomination: hasPNP,
+                        hasSiblingInCanada: hasSibling,
+                      } as any;
+
+                      const resp = await fetch('/api/crs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(crsInput) });
+                      if (resp.ok) {
+                        const crs = await resp.json();
+                        updated = { ...updated, intake: { ...updated.intake, crs } };
+                      }
+                    } catch (e) {
+                      console.warn('CRS calculation failed', e);
+                    }
                     onUpdateParty(updated);
                     setShowQuestionnaire(false);
                   }}
@@ -373,51 +580,125 @@ export const PartyProfile: React.FC<PartyProfileProps> = ({ party, onUpdateParty
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 {/* AI Lead Score Card, only after intake score is present */}
                 {party.partyType === 'lead' && (party as any).intake?.score && !showQuestionnaire && (
-                  <Card>
+                  <Card className="lg:col-span-2">
                     <CardHeader>
                       <div className="flex items-center justify-between gap-4">
-                        <CardTitle>AI Lead Score</CardTitle>
+                        <CardTitle>Eligibility Overview</CardTitle>
                         <Button size="sm" onClick={() => setShowQuestionnaire(true)}>Retake Screening</Button>
                       </div>
                     </CardHeader>
                     <CardContent>
-                      <div className="flex flex-col md:flex-row items-center gap-6 py-2">
-                        {/* Immigration Score Ring */}
-                        <div className="flex flex-col items-center justify-center">
-                          <div className={`relative flex items-center justify-center w-24 h-24 rounded-full border-8 ${((party as any).intake?.score ?? 0) >= 45 ? 'border-emerald-400' : ((party as any).intake?.score ?? 0) >= 25 ? 'border-amber-400' : 'border-rose-400'} bg-white shadow-inner`}>
-                            <span className="text-3xl font-bold">{typeof (party as any).intake?.score === 'number' ? (party as any).intake?.score : '--'}</span>
-                          </div>
-                          <span className="mt-2 text-sm font-medium text-muted-foreground">Immigration Score</span>
-                        </div>
-                        {/* AI Probability */}
-                        <div className="flex flex-col items-center">
-                          {(() => {
-                            const score = (party as any).intake?.score as number | undefined;
-                            let aiLabel = 'Unknown';
-                            let aiColor = 'bg-muted text-muted-foreground';
-                            let aiPercent: string | number = '--';
-                            if (typeof score === 'number') {
-                              if (score >= 45) { aiLabel = 'High Possibility'; aiColor = 'bg-emerald-100 text-emerald-800 border border-emerald-300'; aiPercent = '80%'; }
-                              else if (score >= 25) { aiLabel = 'Medium Possibility'; aiColor = 'bg-amber-100 text-amber-800 border border-amber-300'; aiPercent = '40%'; }
-                              else { aiLabel = 'Low Possibility'; aiColor = 'bg-rose-100 text-rose-800 border border-rose-300'; aiPercent = '10%'; }
-                            }
-                            return (
-                              <div className="flex flex-col items-center">
-                                <span className={`px-4 py-2 rounded-full text-lg font-semibold mb-1 ${aiColor}`}>{aiLabel}</span>
-                                <span className="text-2xl font-bold">{aiPercent}</span>
-                                <span className="text-xs text-muted-foreground">AI Conversion Probability</span>
+                      {(() => {
+                        const fswScore = (party as any).intake?.score as number | undefined;
+                        const fswTier = typeof fswScore === 'number' ? (fswScore >= 45 ? 'high' : fswScore >= 25 ? 'med' : 'low') : 'unknown';
+                        const fswRing = fswTier === 'high' ? 'border-emerald-400' : fswTier === 'med' ? 'border-amber-400' : fswTier === 'low' ? 'border-rose-400' : 'border-muted';
+                        let fswProbPct: string | number = '--';
+                        let fswProbRing = 'border-muted';
+                        if (typeof fswScore === 'number') {
+                          if (fswScore >= 45) { fswProbPct = '80%'; fswProbRing = 'border-emerald-400'; }
+                          else if (fswScore >= 25) { fswProbPct = '40%'; fswProbRing = 'border-amber-400'; }
+                          else { fswProbPct = '10%'; fswProbRing = 'border-rose-400'; }
+                        }
+                        const fstScore = fst.score;
+                        const fstTier = fstScore >= 70 ? 'high' : fstScore >= 40 ? 'med' : 'low';
+                        const fstRing = fstTier === 'high' ? 'border-emerald-400' : fstTier === 'med' ? 'border-amber-400' : 'border-rose-400';
+                        let fstProbPct: string | number = '--';
+                        let fstProbRing = 'border-muted';
+                        if (typeof fstScore === 'number') {
+                          if (fstScore >= 70) { fstProbPct = '80%'; fstProbRing = 'border-emerald-400'; }
+                          else if (fstScore >= 40) { fstProbPct = '40%'; fstProbRing = 'border-amber-400'; }
+                          else { fstProbPct = '10%'; fstProbRing = 'border-rose-400'; }
+                        }
+                        return (
+                          <>
+                            <div className="grid grid-cols-2 md:grid-cols-4 gap-8 py-2">
+                              {/* CRS Total Score */}
+                              <div className="flex flex-col items-center justify-center">
+                                <div className={`relative flex items-center justify-center w-28 h-28 rounded-full border-8 ${((party as any).intake?.crs?.totalScore ?? 0) >= 450 ? 'border-emerald-400' : ((party as any).intake?.crs?.totalScore ?? 0) >= 400 ? 'border-amber-400' : 'border-rose-400'} bg-white shadow-inner`}>
+                                  <span className="text-2xl font-bold">{(party as any).intake?.crs?.totalScore ?? '--'}</span>
+                                </div>
+                                <div className="mt-2 flex items-center gap-1">
+                                  <span className="text-sm font-semibold">CRS Score</span>
+                                  <TooltipProvider>
+                                    <Tooltip>
+                                      <TooltipTrigger asChild>
+                                        <button aria-label="CRS score info" className="w-4 h-4 rounded-full border text-[10px] leading-4 flex items-center justify-center text-muted-foreground">?</button>
+                                      </TooltipTrigger>
+                                      <TooltipContent side="top">
+                                        <div className="max-w-[260px] text-xs text-muted-foreground">Comprehensive Ranking System total (0–1200). 450+ is often competitive but varies by draw.</div>
+                                      </TooltipContent>
+                                    </Tooltip>
+                                  </TooltipProvider>
+                                </div>
                               </div>
-                            );
-                          })()}
-                        </div>
-                      </div>
+                              {/* FSW Screening Score removed by request */}
+
+                              
+
+                              {/* FST Score as circle */}
+                              <div className="flex flex-col items-center justify-center">
+                                <div className={`relative flex items-center justify-center w-28 h-28 rounded-full border-8 ${fstRing} bg-white shadow-inner`}>
+                                  <span className="text-3xl font-bold">{fstScore}</span>
+                                </div>
+                                <div className="mt-2 flex items-center gap-1">
+                                  <span className="text-sm font-semibold">FST Screening Score</span>
+                                  <TooltipProvider>
+                                    <Tooltip>
+                                      <TooltipTrigger asChild>
+                                        <button aria-label="FST score info" className="w-4 h-4 rounded-full border text-[10px] leading-4 flex items-center justify-center text-muted-foreground">?</button>
+                                      </TooltipTrigger>
+                                      <TooltipContent side="top">
+                                        <div className="max-w-[280px] text-xs text-muted-foreground">Core needs: language (≈ CLB 5 overall), ≥2 yrs recent trade experience, and job offer or Canadian experience.</div>
+                                      </TooltipContent>
+                                    </Tooltip>
+                                  </TooltipProvider>
+                                </div>
+                                
+                              </div>
+
+                              {/* Combined PR Possibility as circle (FSW/FST) */}
+                              {(() => {
+                                const parsePct = (v: string | number) => (typeof v === 'string' && v.endsWith('%')) ? parseInt(v) : (typeof v === 'number' ? v : 0);
+                                const fswVal = parsePct(fswProbPct);
+                                const fstVal = parsePct(fstProbPct);
+                                const useFsw = fswVal >= fstVal;
+                                const combinedPct = (fswVal === 0 && fstVal === 0) ? '--' : `${Math.max(fswVal, fstVal)}%`;
+                                const combinedRing = useFsw ? fswProbRing : fstProbRing;
+                                return (
+                                  <div className="flex flex-col items-center justify-center">
+                                    <div className={`relative flex items-center justify-center w-28 h-28 rounded-full border-8 ${combinedRing} bg-white shadow-inner`}>
+                                      <span className="text-3xl font-bold">{combinedPct}</span>
+                                    </div>
+                                    <div className="mt-2 flex items-center gap-1">
+                                      <span className="text-sm font-semibold">PR Possibility</span>
+                                      <TooltipProvider>
+                                        <Tooltip>
+                                          <TooltipTrigger asChild>
+                                            <button aria-label="PR possibility info" className="w-4 h-4 rounded-full border text-[10px] leading-4 flex items-center justify-center text-muted-foreground">?</button>
+                                          </TooltipTrigger>
+                                          <TooltipContent side="top">
+                                            <div className="max-w-[280px] text-xs text-muted-foreground">Combined likelihood using the higher of FSW or FST estimates, based on your screening answers. For guidance only.</div>
+                                          </TooltipContent>
+                                        </Tooltip>
+                                      </TooltipProvider>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
+                            </div>
+                            <div className="mt-4 grid gap-2 text-xs text-muted-foreground">
+                              <p>These are preliminary screening indicators to help understand potential pathways. Final eligibility depends on detailed documentation and IRCC rules.</p>
+                            </div>
+                          </>
+                        );
+                      })()}
                     </CardContent>
                   </Card>
                 )}
 
                 {/* Lead Overview Tasks block */}
                 {party.partyType === 'lead' && (
-                  <Card>
+                  <Card className="lg:col-span-2">
                     <CardHeader>
                       <CardTitle className="text-lg">Tasks</CardTitle>
                       <CardDescription>Quickly add and manage tasks right from the overview.</CardDescription>
@@ -457,7 +738,8 @@ export const PartyProfile: React.FC<PartyProfileProps> = ({ party, onUpdateParty
                               priority: newTaskPriority,
                               status: 'To Do',
                             };
-                            setLeadTasks(prev => [task, ...prev]);
+                            try { console.log('[PartyProfile] addTask()', task); } catch {}
+                            if (typeof addTask === 'function') addTask(task);
                             setNewTaskTitle('');
                             setNewTaskDue('');
                             setNewTaskPriority('Medium');
@@ -490,7 +772,9 @@ export const PartyProfile: React.FC<PartyProfileProps> = ({ party, onUpdateParty
                                   <TableCell>
                                     <Select
                                       value={t.status}
-                                      onValueChange={(v) => setLeadTasks(prev => prev.map(x => x.id === t.id ? { ...x, status: v as Task['status'] } : x))}
+                                      onValueChange={(v) => {
+                                        if (typeof updateTask === 'function') updateTask(t.id, { status: v as Task['status'] });
+                                      }}
                                     >
                                       <SelectTrigger className="w-[150px]"><SelectValue placeholder="Status" /></SelectTrigger>
                                       <SelectContent>
@@ -501,9 +785,7 @@ export const PartyProfile: React.FC<PartyProfileProps> = ({ party, onUpdateParty
                                     </Select>
                                   </TableCell>
                                   <TableCell className="text-right">
-                                    <Button variant="ghost" size="icon" title="Delete" onClick={() => setLeadTasks(prev => prev.filter(x => x.id !== t.id))}>
-                                      <Trash2 className="h-4 w-4 text-red-600" />
-                                    </Button>
+                                    {/* Delete not yet supported globally; updateTask/remove can be added in GlobalData later */}
                                   </TableCell>
                                 </TableRow>
                               ))}
@@ -574,7 +856,7 @@ export const PartyProfile: React.FC<PartyProfileProps> = ({ party, onUpdateParty
             <CardContent>
               {/* Lead-only upload form */}
               {party.partyType === 'lead' && (
-                <div className="mb-4 grid gap-3 md:grid-cols-5">
+                <div className="mb-4 grid gap-2 md:grid-cols-6">
                   <Input placeholder="Document title" value={newDocTitle} onChange={e => setNewDocTitle(e.target.value)} className="md:col-span-2" />
                   <Select value={newDocCategory} onValueChange={setNewDocCategory}>
                     <SelectTrigger className="w-full"><SelectValue placeholder="Category" /></SelectTrigger>
@@ -592,9 +874,33 @@ export const PartyProfile: React.FC<PartyProfileProps> = ({ party, onUpdateParty
                       <SelectItem value="form">Form</SelectItem>
                     </SelectContent>
                   </Select>
+                  {/* File picker + optional URL */}
+                  <div className="flex items-center gap-2">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files && e.target.files[0];
+                        setSelectedFile(f || null);
+                        setSelectedFileName(f ? f.name : '');
+                      }}
+                    />
+                    <Button type="button" variant="outline" size="sm" onClick={() => fileInputRef.current?.click()}>
+                      Choose File
+                    </Button>
+                    <span className="text-xs text-muted-foreground truncate max-w-[120px]" title={selectedFileName}>
+                      {selectedFileName || 'No file chosen'}
+                    </span>
+                  </div>
                   <Input placeholder="URL (optional)" value={newDocUrl} onChange={e => setNewDocUrl(e.target.value)} />
-                  <div className="md:col-span-5 flex justify-end">
-                    <Button size="sm" onClick={addLeadDocument}>Upload</Button>
+                  <div className="md:col-span-6 flex flex-col md:flex-row md:items-center md:justify-between gap-2">
+                    <p className="text-xs text-muted-foreground">
+                      {canUploadDoc ? 'Ready to upload.' : 'Enter a title and choose a file or provide a URL.'}
+                    </p>
+                    <Button size="sm" onClick={addLeadDocument} disabled={!canUploadDoc} title={!canUploadDoc ? 'Enter a title and choose a file or URL' : 'Upload'}>
+                      Upload
+                    </Button>
                   </div>
                 </div>
               )}
@@ -830,9 +1136,65 @@ export const PartyProfile: React.FC<PartyProfileProps> = ({ party, onUpdateParty
           </TabsContent>
         )}
 
-        {/* Communications — placeholder for parity */}
+        {/* Communications — WhatsApp chatbox */}
         <TabsContent value="communications" className="mt-4">
-          <div className="text-sm text-muted-foreground">No communications yet.</div>
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-lg flex items-center justify-between">
+                <span>Communications</span>
+                <span className="text-sm font-normal text-muted-foreground">WhatsApp to {party.name} · {party.phone || 'No phone'}</span>
+              </CardTitle>
+              <CardDescription>
+                Messages send via WhatsApp Web. Ensure the phone number includes country code. {waEnabled ? 'WhatsApp Business is configured for this workspace.' : 'WhatsApp Business is not configured; set it up in Settings → Integrations to enable full features.'}
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="grid gap-4">
+                {!waEnabled && (
+                  <div className="p-3 rounded-md border bg-muted/30 text-sm flex items-center justify-between">
+                    <div>
+                      WhatsApp Business integration isn’t configured. You can still send via WhatsApp Web below, but inbound/persistence may be limited.
+                    </div>
+                    <div className="shrink-0">
+                      <Button variant="outline" asChild>
+                        <a href="/lawyer/settings">Open Settings</a>
+                      </Button>
+                    </div>
+                  </div>
+                )}
+                {/* History */}
+                <div className="border rounded-md h-[280px] overflow-auto bg-background p-3 space-y-2">
+                  {waChatHistory.length === 0 ? (
+                    <div className="text-sm text-muted-foreground">No messages yet. Compose below to send via WhatsApp.</div>
+                  ) : (
+                    waChatHistory.map(m => (
+                      <div key={m.id} className={cn('max-w-[80%] rounded-md px-3 py-2 text-sm', m.from === 'me' ? 'ml-auto bg-primary text-primary-foreground' : 'mr-auto bg-muted')}>
+                        <div>{m.text}</div>
+                        <div className={cn('text-[10px] mt-1', m.from === 'me' ? 'opacity-80' : 'text-muted-foreground')}>{m.at}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
+                {/* Composer */}
+                <div className="flex gap-2">
+                  <Textarea
+                    value={waChatInput}
+                    onChange={e => setWaChatInput(e.target.value)}
+                    placeholder={waNumber ? 'Type a message to send via WhatsApp…' : 'Add a valid phone number with country code to enable WhatsApp'}
+                    className="min-h-[44px]"
+                  />
+                  <div className="flex flex-col gap-2">
+                    <Button onClick={sendWhatsApp} disabled={!canSendWhatsApp} title={!canSendWhatsApp ? 'Phone must include country code and message cannot be empty' : 'Send via WhatsApp'}>
+                      Send
+                    </Button>
+                    <Button variant="outline" onClick={() => waNumber && window.open(`https://wa.me/${waNumber}`, '_blank', 'noopener,noreferrer')} disabled={!waNumber}>
+                      Open WhatsApp
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
         </TabsContent>
       </Tabs>
 
@@ -849,6 +1211,13 @@ const LeadSummaryEditable: React.FC<{ party: Party; onUpdateParty: (updated: Par
   const [editing, setEditing] = React.useState(false);
   const answers = (party as any).intake?.answers || {};
   const score = (party as any).intake?.score as number | undefined;
+  // Contact fields
+  const [fullName, setFullName] = React.useState<string>(party.name || "");
+  const [email, setEmail] = React.useState<string>(party.email || "");
+  const [phone, setPhone] = React.useState<string>(party.phone || "");
+  // Owner field (by name)
+  const lead = (party as any).partyType === 'lead' ? (party as ClientLead & { partyType: 'lead' }) : null;
+  const [ownerName, setOwnerName] = React.useState<string>(lead?.owner?.name || "");
   const [priority, setPriority] = React.useState<string>(() => {
     if (typeof score === "number") {
       if (score >= 70) return "High";
@@ -866,19 +1235,53 @@ const LeadSummaryEditable: React.FC<{ party: Party; onUpdateParty: (updated: Par
   const handleSave = () => {
     setSaving(true);
     // Compose new party object minimally
-    const updated = {
-      ...party,
-      priority,
-      caseType,
-      currentVisaStatus: visaStatus,
-      intake: {
-        ...(party as any).intake,
-        answers: {
-          ...answers,
-          education: education || answers.education,
+    const selectedOwner = teamMembers.find(tm => tm.name === ownerName);
+    let updated: Party;
+    if ((party as any).partyType === 'lead') {
+      const updatedLead: ClientLead & { partyType: 'lead' } = {
+        ...(party as ClientLead),
+        partyType: 'lead',
+        name: fullName || party.name,
+        email: email || party.email,
+        phone: phone || party.phone,
+        owner: selectedOwner ? { name: selectedOwner.name, avatar: selectedOwner.avatar } : (lead?.owner || { name: '', avatar: '' }),
+        source: (party as any).source,
+        lastContacted: (party as any).lastContacted,
+        createdDate: (party as any).createdDate,
+        intake: {
+          ...(party as any).intake,
+          answers: {
+            ...answers,
+            education: education || answers.education,
+          },
+          score: (party as any).intake?.score,
+          summary: (party as any).intake?.summary,
+          submittedAt: (party as any).intake?.submittedAt,
+          data: (party as any).intake?.data,
+          status: (party as any).intake?.status,
         },
-      },
-    };
+      };
+      // preserve fields not edited
+      updatedLead.status = (party as any).status;
+      updatedLead.company = (party as any).company;
+      updatedLead.avatar = (party as any).avatar;
+      updatedLead.activity = (party as any).activity;
+      updated = updatedLead as Party;
+    } else {
+      updated = {
+        ...party,
+        name: fullName || party.name,
+        email: email || party.email,
+        phone: phone || party.phone,
+        intake: {
+          ...(party as any).intake,
+          answers: {
+            ...answers,
+            education: education || answers.education,
+          },
+        },
+      } as Party;
+    }
     onUpdateParty(updated as Party);
     setSaving(false);
     setEditing(false);
@@ -893,6 +1296,37 @@ const LeadSummaryEditable: React.FC<{ party: Party; onUpdateParty: (updated: Par
       )}
       {editing ? (
         <form className="space-y-3" onSubmit={e => { e.preventDefault(); handleSave(); }}>
+          {/* Contact info */}
+          <div className="grid grid-cols-1 gap-3">
+            <div>
+              <Label htmlFor="fullName">Full Name</Label>
+              <Input id="fullName" value={fullName} onChange={e => setFullName(e.target.value)} placeholder="Lead full name" />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <Label htmlFor="email">Email</Label>
+                <Input type="email" id="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="name@example.com" />
+              </div>
+              <div>
+                <Label htmlFor="phone">Phone</Label>
+                <Input id="phone" value={phone} onChange={e => setPhone(e.target.value)} placeholder="+1-555-0123" />
+              </div>
+            </div>
+          </div>
+          {/* Owner select (leads only) */}
+          {(party as any).partyType === 'lead' && (
+            <div>
+              <Label htmlFor="owner">Owner</Label>
+              <Select value={ownerName} onValueChange={setOwnerName}>
+                <SelectTrigger><SelectValue placeholder="Select owner" /></SelectTrigger>
+                <SelectContent>
+                  {teamMembers.map(tm => (
+                    <SelectItem key={tm.id} value={tm.name}>{tm.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           <div>
             <Label htmlFor="priority">Priority</Label>
             <Select value={priority} onValueChange={setPriority}>
@@ -958,6 +1392,16 @@ const LeadSummaryEditable: React.FC<{ party: Party; onUpdateParty: (updated: Par
               <SummaryItem label="Age" value={answers.age ?? '—'} />
               <SummaryItem label="Education" value={answers.education || '—'} />
               <SummaryItem label="English (CLB)" value={answers.englishClb || '—'} />
+              {/* IELTS breakdown when applicable */}
+              <SummaryItem label="English Test" value={answers.englishAssessment || '—'} />
+              {answers.englishAssessment === 'IELTS' && (
+                <>
+                  <SummaryItem label="IELTS Listening" value={answers.ieltsListening ?? '—'} />
+                  <SummaryItem label="IELTS Reading" value={answers.ieltsReading ?? '—'} />
+                  <SummaryItem label="IELTS Writing" value={answers.ieltsWriting ?? '—'} />
+                  <SummaryItem label="IELTS Speaking" value={answers.ieltsSpeaking ?? '—'} />
+                </>
+              )}
               <SummaryItem label="French (CLB)" value={answers.frenchClb || '—'} />
               <SummaryItem label="Work (yrs)" value={answers.work ?? '—'} />
               <SummaryItem label="Canadian Work (yrs)" value={answers.canadianWorkYears ?? '—'} />

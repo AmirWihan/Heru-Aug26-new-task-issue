@@ -1,6 +1,6 @@
 
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { MoreHorizontal, PlusCircle } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -19,13 +19,21 @@ import { useToast } from '@/hooks/use-toast';
 import type { Task } from '@/lib/data';
 
 export function TasksPage() {
-    const { tasks, addTask, clients, teamMembers } = useGlobalData();
+    const { tasks, addTask, clients, leads, teamMembers, userProfile, updateTask } = useGlobalData();
     const { toast } = useToast();
     
+    // Debug render log
+    useEffect(() => {
+        try { console.log('[TasksPage] render. tasks length:', tasks.length); } catch {}
+    }, [tasks]);
+
     const [statusFilter, setStatusFilter] = useState('all');
     const [priorityFilter, setPriorityFilter] = useState('all');
+    const [assigneeScope, setAssigneeScope] = useState<'all'|'mine'>('all');
     
     const [isAddDialogOpen, setAddDialogOpen] = useState(false);
+    const [isViewDialogOpen, setViewDialogOpen] = useState(false);
+    const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null);
     const [newTaskTitle, setNewTaskTitle] = useState("");
     const [newTaskDescription, setNewTaskDescription] = useState("");
     const [newTaskClient, setNewTaskClient] = useState("");
@@ -39,11 +47,28 @@ export function TasksPage() {
             return;
         }
 
-        const client = clients.find(c => c.id.toString() === newTaskClient);
+        // newTaskClient is encoded as `${type}:${id}` where type in ['client','lead']
+        const [selType, selIdStr] = newTaskClient.split(':');
+        const selId = Number(selIdStr);
         const assignee = teamMembers.find(m => m.id.toString() === newTaskAssignee);
 
-        if (!client || !assignee) {
-            toast({ title: 'Error', description: 'Selected client or assignee not found.', variant: 'destructive' });
+        if (!assignee || !selType || Number.isNaN(selId)) {
+            toast({ title: 'Error', description: 'Selected client/lead or assignee not found.', variant: 'destructive' });
+            return;
+        }
+
+        // Build the related party payload into the existing task.client field
+        let related = null as null | { id: number; name: string; avatar: string };
+        if (selType === 'client') {
+            const c = clients.find(x => x.id === selId);
+            if (c) related = { id: c.id, name: c.name, avatar: c.avatar };
+        } else if (selType === 'lead') {
+            const l = leads.find(x => x.id === selId);
+            if (l) related = { id: l.id, name: l.name, avatar: l.avatar || `https://i.pravatar.cc/150?u=lead-${l.id}` };
+        }
+
+        if (!related) {
+            toast({ title: 'Error', description: 'Could not resolve selected client/lead.', variant: 'destructive' });
             return;
         }
 
@@ -51,13 +76,14 @@ export function TasksPage() {
             id: Date.now(),
             title: newTaskTitle,
             description: newTaskDescription,
-            client: { id: client.id, name: client.name, avatar: client.avatar },
+            client: related,
             assignedTo: { name: assignee.name, avatar: assignee.avatar },
             dueDate: newTaskDueDate,
             priority: newTaskPriority,
             status: 'To Do',
         };
 
+        try { console.log('[TasksPage] addTask()', newTask); } catch {}
         addTask(newTask);
         setAddDialogOpen(false);
         setNewTaskTitle('');
@@ -87,10 +113,30 @@ export function TasksPage() {
         }
     };
 
+    const openTask = (taskId: number) => {
+        setSelectedTaskId(taskId);
+        setViewDialogOpen(true);
+    };
+
+    const selectedTask = selectedTaskId != null ? tasks.find(t => t.id === selectedTaskId) || null : null;
+
+    const handleMarkComplete = () => {
+        if (selectedTaskId == null) return;
+        updateTask(selectedTaskId, { status: 'Completed' as any });
+        toast({ title: 'Task Updated', description: 'Marked as Completed.' });
+    };
+
+    const handleStatusChange = (newStatus: 'To Do' | 'In Progress' | 'Completed') => {
+        if (selectedTaskId == null) return;
+        updateTask(selectedTaskId, { status: newStatus });
+        toast({ title: 'Task Updated', description: `Status set to ${newStatus}.` });
+    };
+
     const filteredTasks = tasks.filter(task => {
         const statusMatch = statusFilter === 'all' || task.status.toLowerCase() === statusFilter.toLowerCase();
         const priorityMatch = priorityFilter === 'all' || task.priority.toLowerCase() === priorityFilter.toLowerCase();
-        return statusMatch && priorityMatch;
+        const assigneeMatch = assigneeScope === 'all' || (userProfile ? task.assignedTo.name === userProfile.name : true);
+        return statusMatch && priorityMatch && assigneeMatch;
     });
 
     return (
@@ -105,6 +151,15 @@ export function TasksPage() {
                         </Button>
                     </div>
                     <div className="flex gap-4 pt-4">
+                        <Select value={assigneeScope} onValueChange={(v: 'all'|'mine') => setAssigneeScope(v)}>
+                            <SelectTrigger className="w-[180px]">
+                                <SelectValue placeholder="Assignee scope" />
+                            </SelectTrigger>
+                            <SelectContent>
+                                <SelectItem value="all">All Tasks</SelectItem>
+                                <SelectItem value="mine">My Tasks</SelectItem>
+                            </SelectContent>
+                        </Select>
                         <Select value={statusFilter} onValueChange={setStatusFilter}>
                             <SelectTrigger className="w-[180px]">
                                 <SelectValue placeholder="Filter by status" />
@@ -135,7 +190,7 @@ export function TasksPage() {
                             <TableHeader>
                                 <TableRow>
                                     <TableHead>Task</TableHead>
-                                    <TableHead>Client</TableHead>
+                                    <TableHead>Client/Lead</TableHead>
                                     <TableHead>Assigned To</TableHead>
                                     <TableHead>Due Date</TableHead>
                                     <TableHead>Priority</TableHead>
@@ -145,7 +200,7 @@ export function TasksPage() {
                             </TableHeader>
                             <TableBody>
                                 {filteredTasks.map((task) => (
-                                    <TableRow key={task.id}>
+                                    <TableRow key={task.id} className="cursor-pointer" onClick={() => openTask(task.id)}>
                                         <TableCell>
                                             <div className="font-medium">{task.title}</div>
                                             {task.description && <p className="text-sm text-muted-foreground truncate max-w-xs">{task.description}</p>}
@@ -175,7 +230,7 @@ export function TasksPage() {
                                         <TableCell>
                                             <Badge variant={getStatusBadgeVariant(task.status)}>{task.status}</Badge>
                                         </TableCell>
-                                        <TableCell>
+                                        <TableCell onClick={(e) => e.stopPropagation()}>
                                             <DropdownMenu>
                                                 <DropdownMenuTrigger asChild>
                                                     <Button variant="ghost" size="icon">
@@ -183,9 +238,9 @@ export function TasksPage() {
                                                     </Button>
                                                 </DropdownMenuTrigger>
                                                 <DropdownMenuContent align="end">
-                                                    <DropdownMenuItem>View Task</DropdownMenuItem>
-                                                    <DropdownMenuItem>Mark as Complete</DropdownMenuItem>
-                                                    <DropdownMenuItem>Edit Task</DropdownMenuItem>
+                                                    <DropdownMenuItem onClick={() => openTask(task.id)}>View Task</DropdownMenuItem>
+                                                    <DropdownMenuItem onClick={() => { setSelectedTaskId(task.id); handleStatusChange('Completed'); }}>Mark as Complete</DropdownMenuItem>
+                                                    <DropdownMenuItem onClick={() => openTask(task.id)}>Edit Task</DropdownMenuItem>
                                                 </DropdownMenuContent>
                                             </DropdownMenu>
                                         </TableCell>
@@ -214,10 +269,17 @@ export function TasksPage() {
                         </div>
                         <div className="grid grid-cols-2 gap-4">
                             <div className="space-y-2">
-                                <Label htmlFor="task-client">Client</Label>
+                                <Label htmlFor="task-client">Client or Lead</Label>
                                 <Select value={newTaskClient} onValueChange={setNewTaskClient}>
-                                    <SelectTrigger id="task-client"><SelectValue placeholder="Select a client" /></SelectTrigger>
-                                    <SelectContent>{clients.map(client => (<SelectItem key={client.id} value={client.id.toString()}>{client.name}</SelectItem>))}</SelectContent>
+                                    <SelectTrigger id="task-client"><SelectValue placeholder="Select a client or lead" /></SelectTrigger>
+                                    <SelectContent>
+                                        {clients.map(client => (
+                                            <SelectItem key={`client-${client.id}`} value={`client:${client.id}`}>[Client] {client.name}</SelectItem>
+                                        ))}
+                                        {leads.map(lead => (
+                                            <SelectItem key={`lead-${lead.id}`} value={`lead:${lead.id}`}>[Lead] {lead.name}</SelectItem>
+                                        ))}
+                                    </SelectContent>
                                 </Select>
                             </div>
                             <div className="space-y-2">
@@ -249,6 +311,65 @@ export function TasksPage() {
                     <DialogFooter>
                         <Button variant="outline" onClick={() => setAddDialogOpen(false)}>Cancel</Button>
                         <Button onClick={handleAddTask}>Add Task</Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            {/* View/Edit Task Dialog */}
+            <Dialog open={isViewDialogOpen} onOpenChange={setViewDialogOpen}>
+                <DialogContent>
+                    <DialogHeader>
+                        <DialogTitle>Task Details</DialogTitle>
+                        <DialogDescription>View and update task status.</DialogDescription>
+                    </DialogHeader>
+                    {selectedTask && (
+                        <div className="space-y-4 py-2">
+                            <div>
+                                <div className="text-sm text-muted-foreground">Title</div>
+                                <div className="font-medium">{selectedTask.title}</div>
+                            </div>
+                            {selectedTask.description && (
+                                <div>
+                                    <div className="text-sm text-muted-foreground">Description</div>
+                                    <div className="whitespace-pre-wrap">{selectedTask.description}</div>
+                                </div>
+                            )}
+                            <div className="grid grid-cols-2 gap-4">
+                                <div>
+                                    <div className="text-sm text-muted-foreground">Client/Lead</div>
+                                    <div className="font-medium">{selectedTask.client.name}</div>
+                                </div>
+                                <div>
+                                    <div className="text-sm text-muted-foreground">Assigned To</div>
+                                    <div className="font-medium">{selectedTask.assignedTo.name}</div>
+                                </div>
+                            </div>
+                            <div className="grid grid-cols-2 gap-4">
+                                <div>
+                                    <div className="text-sm text-muted-foreground">Due Date</div>
+                                    <div className="font-medium" suppressHydrationWarning>{format(new Date(selectedTask.dueDate), 'PP')}</div>
+                                </div>
+                                <div>
+                                    <div className="text-sm text-muted-foreground">Priority</div>
+                                    <div className="font-medium">{selectedTask.priority}</div>
+                                </div>
+                            </div>
+                            <div className="space-y-2">
+                                <Label htmlFor="task-status">Status</Label>
+                                <Select value={selectedTask.status} onValueChange={(v: 'To Do' | 'In Progress' | 'Completed') => handleStatusChange(v)}>
+                                    <SelectTrigger id="task-status"><SelectValue /></SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="To Do">To Do</SelectItem>
+                                        <SelectItem value="In Progress">In Progress</SelectItem>
+                                        <SelectItem value="Completed">Completed</SelectItem>
+                                    </SelectContent>
+                                </Select>
+                            </div>
+                        </div>
+                    )}
+                    <DialogFooter>
+                        <Button variant="outline" onClick={() => setViewDialogOpen(false)}>Close</Button>
+                        <Button onClick={handleMarkComplete}>Mark as Complete</Button>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>

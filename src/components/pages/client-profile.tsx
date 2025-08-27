@@ -9,7 +9,8 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter }
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { Client, Task, Agreement, IntakeForm, IntakeFormAnalysis, ClientDocument, TeamMember, ApplicationStatus } from "@/lib/data";
-import { CalendarCheck, FileText, MessageSquare, Download, Eye, Upload, CheckSquare, Plus, FilePlus, Trash2, Phone, Mail, Users, Sparkles, BrainCircuit, Loader2, AlertTriangle, Handshake, Landmark, Edit, FileHeart, AlertCircle, Flag, Package, CheckCircle, XCircle, FileDown, UserCheck } from "lucide-react";
+import { CalendarCheck, FileText, MessageSquare, Download, Eye, Upload, CheckSquare, Plus, FilePlus, Trash2, Phone, Mail, Users, Sparkles, BrainCircuit, Loader2, AlertTriangle, Handshake, Landmark, Edit, FileHeart, AlertCircle, Flag, Package, CheckCircle, XCircle, FileDown, UserCheck, SendHorizontal } from "lucide-react";
+import { WhatsappIcon } from "../icons/WhatsappIcon";
 import { format, formatDistanceToNow } from "date-fns";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -37,6 +38,7 @@ import { CaseTimeline } from "@/components/case-timeline";
 import { analyzeDocument, DocumentAnalysisOutput } from "@/ai/flows/document-analyzer";
 import { DocumentViewer } from "@/components/document-viewer";
 import { ApplicationProgress } from "@/components/application-progress";
+import { calculateFsw } from "@/lib/fsw";
 
 const activityIcons: { [key: string]: React.ElementType } = {
     "Application Submitted": FileText,
@@ -162,9 +164,11 @@ export const ClientProfile = React.memo(function ClientProfile({ client, onUpdat
     const { toast } = useToast();
     const pathname = usePathname();
     const isAdminView = pathname.startsWith('/admin');
-    const { userProfile, teamMembers: allTeamMembers, addTask, invoicesData, can } = useGlobalData();
+    const { userProfile, teamMembers: allTeamMembers, addTask, invoicesData, can, tasks, updateTask } = useGlobalData();
     const [selectedDocument, setSelectedDocument] = useState<ClientDocument | null>(null);
     const [relatedTasks, setRelatedTasks] = useState<Task[]>([]);
+    const [isTaskViewOpen, setTaskViewOpen] = useState(false);
+    const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null);
     
     const lawyerProfile = userProfile as TeamMember;
     const assignableMembers = lawyerProfile?.firmName 
@@ -204,6 +208,23 @@ export const ClientProfile = React.memo(function ClientProfile({ client, onUpdat
     const [agreementTitle, setAgreementTitle] = useState('');
     const [agreementStatus, setAgreementStatus] = useState<Agreement['status']>('Active');
     const [agreementDate, setAgreementDate] = useState('');
+    
+    // Task dialog helpers (client view)
+    const openTask = (taskId: number) => {
+        setSelectedTaskId(taskId);
+        setTaskViewOpen(true);
+    };
+    const selectedTask = selectedTaskId != null ? (tasks.find(t => t.id === selectedTaskId) || null) : null;
+    const handleClientTaskMarkComplete = () => {
+        if (selectedTaskId == null) return;
+        updateTask(selectedTaskId, { status: 'Completed' as any });
+        toast({ title: 'Task Updated', description: 'Marked as Completed.' });
+    };
+    const handleClientTaskStatusChange = (newStatus: 'To Do' | 'In Progress' | 'Completed') => {
+        if (selectedTaskId == null) return;
+        updateTask(selectedTaskId, { status: newStatus });
+        toast({ title: 'Task Updated', description: `Status set to ${newStatus}.` });
+    };
 
     const [generatingDocs, setGeneratingDocs] = useState(false);
     const [generatedDocs, setGeneratedDocs] = useState<string[]>([]);
@@ -221,6 +242,10 @@ export const ClientProfile = React.memo(function ClientProfile({ client, onUpdat
     const [viewingDocument, setViewingDocument] = useState<ClientDocument | null>(null);
 
     const communications = (client.activity || []).filter(item => item.title.includes("Message") || item.title.includes("Email") || item.title.includes("Call"));
+
+    // WhatsApp chat state
+    const [chatMessage, setChatMessage] = useState("");
+    const [selectedTemplate, setSelectedTemplate] = useState<string>("");
 
     const [timelineData, setTimelineData] = useState<Awaited<ReturnType<typeof getCaseTimeline>>['timeline'] | null>(null);
     const [isTimelineLoading, setIsTimelineLoading] = useState(true);
@@ -246,21 +271,61 @@ export const ClientProfile = React.memo(function ClientProfile({ client, onUpdat
         return Object.entries(documentGroups).filter(([, docs]) => docs.length > 0);
     }, [documentGroups]);
 
+    // FSW eligibility calculation derived from available data
+    const fswResult = useMemo(() => {
+        const intake = client.intakeForm?.data as any | undefined;
+        // Map education
+        const eduMap: Record<string, any> = {
+            'High School': 'high_school',
+            'Diploma': 'diploma',
+            'Bachelor': 'bachelors',
+            'Bachelors': 'bachelors',
+            'Master': 'masters',
+            'Masters': 'masters',
+            'PhD': 'phd',
+        };
+        const education = eduMap[client.educationLevel as string] || undefined;
+        // Marital status mapping if available in intake form
+        const maritalStatus = (intake?.family?.maritalStatus === 'Married' || intake?.family?.maritalStatus === 'Common-Law') ? 'married' : 'single';
+        // Language CLB not reliably available from this page; omit unless present on simplified stores
+        const input = {
+            age: client.age || undefined,
+            education,
+            languageClb: intake?.languageClb,
+            frenchClb: intake?.frenchClb,
+            workYears: intake?.workYears,
+            workInCanadaYears: intake?.workInCanadaYears,
+            jobOffer: Boolean(intake?.jobOffer),
+            relativesInCanada: Boolean(intake?.relativesInCanada),
+            maritalStatus,
+            spouseLanguageClb: intake?.spouseLanguageClb,
+            spouseEducation: intake?.spouseEducation,
+            canadianStudy: Boolean(intake?.canadianStudy),
+        } as any;
+        try {
+            return calculateFsw(input);
+        } catch {
+            return calculateFsw({});
+        }
+    }, [client.age, client.educationLevel, client.intakeForm?.data]);
+
     useEffect(() => {
         setAnalysisResult(client.analysis || null);
     }, [client.analysis]);
     
+    const clientTasks = useMemo(() => (tasks || []).filter(t => t?.client?.id === client.id), [tasks, client.id]);
+
     useEffect(() => {
         if (!selectedDocument) {
             setRelatedTasks([]);
             return;
         }
-        const relevantTasks = (client.tasks || []).filter(task =>
+        const relevantTasks = (clientTasks || []).filter(task =>
             task.title.toLowerCase().includes(selectedDocument.title.toLowerCase()) ||
             selectedDocument.title.toLowerCase().includes(task.title.toLowerCase())
         );
         setRelatedTasks(relevantTasks);
-    }, [selectedDocument, client.tasks]);
+    }, [selectedDocument, clientTasks]);
 
     useEffect(() => {
         async function fetchTimeline() {
@@ -295,6 +360,57 @@ export const ClientProfile = React.memo(function ClientProfile({ client, onUpdat
             setNewActivityDate(format(new Date(), 'yyyy-MM-dd'));
         }
     }, [isLogActivityDialogOpen]);
+
+    const onlyDigits = (v: string) => (v || '').replace(/\D/g, '');
+    const formatPhoneForWa = (phoneRaw: string | undefined) => {
+        // wa.me expects international number without '+' and without leading zeros, digits only with country code
+        const digits = onlyDigits(phoneRaw || '');
+        return digits;
+    };
+    const isValidInternationalDigits = (digits: string) => /^\d{8,15}$/.test(digits);
+
+    const handleSendWhatsApp = () => {
+        const phone = formatPhoneForWa(client.phone);
+        if (!phone) {
+            toast({ title: 'Missing phone number', description: 'This client has no phone number on file.', variant: 'destructive' });
+            return;
+        }
+        if (!chatMessage.trim()) return;
+        const text = encodeURIComponent(chatMessage.trim());
+        const url = `https://wa.me/${phone}?text=${text}`;
+        try {
+            window.open(url, '_blank');
+        } catch {
+            // no-op
+        }
+        // Log to activity
+        const newActivity = {
+            id: Date.now(),
+            title: 'New Message',
+            description: `WhatsApp: ${chatMessage.trim()}`,
+            timestamp: new Date().toISOString(),
+            ...(userProfile && { teamMember: { name: userProfile.name, avatar: userProfile.avatar } }),
+        };
+        onUpdateClient({
+            ...client,
+            activity: [newActivity, ...(client.activity || [])],
+        });
+        setChatMessage("");
+        toast({ title: 'Message opened in WhatsApp', description: 'A log entry was added to the timeline.' });
+    };
+
+    const applyTemplate = (tplId: string) => {
+        setSelectedTemplate(tplId);
+        const firstName = (client.name || '').split(' ')[0] || client.name;
+        const templates: Record<string, string> = {
+            'follow_up': `Hi ${firstName}, just following up regarding your immigration file. Do you have a moment to chat today?`,
+            'docs_reminder': `Hi ${firstName}, friendly reminder to upload the requested documents to proceed with your application. Let me know if you need help.`,
+            'appt_confirm': `Hi ${firstName}, this is a reminder of our upcoming consultation. Please confirm your availability.`,
+            'poe_proof': `Hi ${firstName}, could you please share proof of funds documentation at your earliest convenience?`,
+        };
+        const text = templates[tplId] || '';
+        if (text) setChatMessage(text);
+    };
     
     const handleProfileAnalyze = async () => {
         setIsProfileAnalyzing(true);
@@ -447,10 +563,9 @@ export const ClientProfile = React.memo(function ClientProfile({ client, onUpdat
         };
         
         addTask(newTask);
-
+        // Log activity only; tasks now derive from global state
         const updatedClient: Client = {
             ...client,
-            tasks: [...(client.tasks || []), newTask],
             activity: [
                 {
                     id: Date.now(),
@@ -763,6 +878,56 @@ export const ClientProfile = React.memo(function ClientProfile({ client, onUpdat
                                         <p className="text-muted-foreground">Due Date</p>
                                         <p className="font-semibold">{client.caseSummary.dueDate}</p>
                                     </div>
+                                </CardContent>
+                            </Card>
+                            <Card>
+                                <CardHeader>
+                                    <CardTitle className="text-lg">FSW Eligibility (out of 100)</CardTitle>
+                                    <CardDescription>Exact-style 67-point pass threshold with IRCC-like categories.</CardDescription>
+                                </CardHeader>
+                                <CardContent>
+                                    <div className="flex items-center justify-between">
+                                        <div>
+                                            <p className="text-sm text-muted-foreground">Federal Skilled Worker (67 points to pass)</p>
+                                        </div>
+                                        <div className="text-right">
+                                            <div className="text-2xl font-bold">{fswResult.total}</div>
+                                            <span className={`text-xs px-2 py-1 rounded-full border ${fswResult.eligible ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-rose-100 text-rose-800 border-rose-300'}`}>{fswResult.eligible ? 'Eligible (≥67)' : 'Not Eligible (<67)'}</span>
+                                        </div>
+                                    </div>
+                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3 text-sm">
+                                        <div className="p-3 rounded-md bg-muted/40 border">
+                                            <div className="font-medium">Age</div>
+                                            <div className="text-muted-foreground">{fswResult.breakdown.age} pts</div>
+                                        </div>
+                                        <div className="p-3 rounded-md bg-muted/40 border">
+                                            <div className="font-medium">Education</div>
+                                            <div className="text-muted-foreground">{fswResult.breakdown.education} pts</div>
+                                        </div>
+                                        <div className="p-3 rounded-md bg-muted/40 border">
+                                            <div className="font-medium">Language</div>
+                                            <div className="text-muted-foreground">{fswResult.breakdown.language} pts</div>
+                                        </div>
+                                        <div className="p-3 rounded-md bg-muted/40 border">
+                                            <div className="font-medium">Foreign Work</div>
+                                            <div className="text-muted-foreground">{fswResult.breakdown.workExperience} pts</div>
+                                        </div>
+                                        <div className="p-3 rounded-md bg-muted/40 border">
+                                            <div className="font-medium">Arranged Employment</div>
+                                            <div className="text-muted-foreground">{fswResult.breakdown.arrangedEmployment} pts</div>
+                                        </div>
+                                        <div className="p-3 rounded-md bg-muted/40 border">
+                                            <div className="font-medium">Adaptability</div>
+                                            <div className="text-muted-foreground">{fswResult.breakdown.adaptability} pts</div>
+                                        </div>
+                                    </div>
+                                    {fswResult.notes.length > 0 && (
+                                        <ul className="list-disc pl-5 text-xs text-muted-foreground mt-3 space-y-1">
+                                            {fswResult.notes.slice(0,3).map((n, i) => (
+                                                <li key={i}>{n}</li>
+                                            ))}
+                                        </ul>
+                                    )}
                                 </CardContent>
                             </Card>
                         </div>
@@ -1111,7 +1276,7 @@ export const ClientProfile = React.memo(function ClientProfile({ client, onUpdat
                             </div>
                         </CardHeader>
                         <CardContent>
-                            {(client.tasks || []).length > 0 ? (
+                            {(clientTasks || []).length > 0 ? (
                                 <Table>
                                     <TableHeader>
                                         <TableRow>
@@ -1123,8 +1288,8 @@ export const ClientProfile = React.memo(function ClientProfile({ client, onUpdat
                                         </TableRow>
                                     </TableHeader>
                                     <TableBody>
-                                        {(client.tasks || []).map((task) => (
-                                            <TableRow key={task.id}>
+                                        {(clientTasks || []).map((task) => (
+                                            <TableRow key={task.id} className="cursor-pointer" onClick={() => openTask(task.id)}>
                                                 <TableCell>
                                                     <div className="font-medium">{task.title}</div>
                                                     {task.description && <p className="text-sm text-muted-foreground">{task.description}</p>}
@@ -1182,7 +1347,63 @@ export const ClientProfile = React.memo(function ClientProfile({ client, onUpdat
                     </Card>
                 </TabsContent>
                 <TabsContent value="communications" className="mt-4">
-                        <Card>
+                    <Card className="mb-6">
+                        <CardHeader>
+                            <CardTitle className="text-lg flex items-center gap-2">
+                                <WhatsappIcon className="h-4 w-4 text-green-600" /> WhatsApp Chat
+                            </CardTitle>
+                            <CardDescription>
+                                Chat with {client.name} via WhatsApp Web. Number must include country code (digits only, 8–15 digits). Messages are logged to activity.
+                            </CardDescription>
+                        </CardHeader>
+                        <CardContent className="space-y-3">
+                            <div className="flex items-center gap-3 text-sm text-muted-foreground">
+                                <Avatar className="h-8 w-8">
+                                    <AvatarImage src={client.avatar} alt={client.name} />
+                                    <AvatarFallback>{client.name.split(' ').map(n => n[0]).join('')}</AvatarFallback>
+                                </Avatar>
+                                <div className="truncate">
+                                    <div className="font-medium text-foreground truncate">{client.name}</div>
+                                    <div className="truncate">{client.phone || 'No phone on file'}</div>
+                                </div>
+                            </div>
+                            <div className="flex flex-col sm:flex-row gap-2">
+                                <Select value={selectedTemplate} onValueChange={(v) => applyTemplate(v)}>
+                                    <SelectTrigger className="sm:w-72">
+                                        <SelectValue placeholder="Choose a WhatsApp template (optional)" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="follow_up">Follow-up</SelectItem>
+                                        <SelectItem value="docs_reminder">Documents Reminder</SelectItem>
+                                        <SelectItem value="appt_confirm">Appointment Reminder</SelectItem>
+                                        <SelectItem value="poe_proof">Proof of Funds Request</SelectItem>
+                                    </SelectContent>
+                                </Select>
+                                {client.phone && !isValidInternationalDigits(formatPhoneForWa(client.phone)) && (
+                                    <div className="text-xs text-destructive sm:self-center">Invalid phone format. Include country code (e.g., 14155551234).</div>
+                                )}
+                            </div>
+                            <div className="relative">
+                                <Input
+                                    placeholder="Type a message to send via WhatsApp..."
+                                    className="pr-12"
+                                    value={chatMessage}
+                                    onChange={(e) => setChatMessage(e.target.value)}
+                                    onKeyDown={(e) => e.key === 'Enter' && handleSendWhatsApp()}
+                                />
+                                <Button
+                                    size="icon"
+                                    className="absolute right-1 top-1/2 -translate-y-1/2 h-8 w-8 bg-green-500 text-white hover:bg-green-600"
+                                    onClick={handleSendWhatsApp}
+                                    disabled={!chatMessage.trim() || !client.phone || !isValidInternationalDigits(formatPhoneForWa(client.phone))}
+                                    title="Send via WhatsApp"
+                                >
+                                    <SendHorizontal className="h-4 w-4" />
+                                </Button>
+                            </div>
+                        </CardContent>
+                    </Card>
+                    <Card>
                         <CardHeader>
                             <CardTitle className="text-lg">Communication Log</CardTitle>
                             <CardDescription>A record of all messages and emails with the client.</CardDescription>
@@ -1404,6 +1625,65 @@ export const ClientProfile = React.memo(function ClientProfile({ client, onUpdat
                     <DialogFooter>
                         <Button variant="outline" onClick={() => setAddTaskDialogOpen(false)}>Cancel</Button>
                         <Button onClick={handleAddTask}>Add Task</Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            {/* View/Edit Task Dialog (client tasks) */}
+            <Dialog open={isTaskViewOpen} onOpenChange={setTaskViewOpen}>
+                <DialogContent>
+                    <DialogHeader>
+                        <DialogTitle>Task Details</DialogTitle>
+                        <DialogDescription>View and update task status.</DialogDescription>
+                    </DialogHeader>
+                    {selectedTask && (
+                        <div className="space-y-4 py-2">
+                            <div>
+                                <div className="text-sm text-muted-foreground">Title</div>
+                                <div className="font-medium">{selectedTask.title}</div>
+                            </div>
+                            {selectedTask.description && (
+                                <div>
+                                    <div className="text-sm text-muted-foreground">Description</div>
+                                    <div className="whitespace-pre-wrap">{selectedTask.description}</div>
+                                </div>
+                            )}
+                            <div className="grid grid-cols-2 gap-4">
+                                <div>
+                                    <div className="text-sm text-muted-foreground">Client/Lead</div>
+                                    <div className="font-medium">{selectedTask.client.name}</div>
+                                </div>
+                                <div>
+                                    <div className="text-sm text-muted-foreground">Assigned To</div>
+                                    <div className="font-medium">{selectedTask.assignedTo.name}</div>
+                                </div>
+                            </div>
+                            <div className="grid grid-cols-2 gap-4">
+                                <div>
+                                    <div className="text-sm text-muted-foreground">Due Date</div>
+                                    <div className="font-medium" suppressHydrationWarning>{format(new Date(selectedTask.dueDate), 'PP')}</div>
+                                </div>
+                                <div>
+                                    <div className="text-sm text-muted-foreground">Priority</div>
+                                    <div className="font-medium">{selectedTask.priority}</div>
+                                </div>
+                            </div>
+                            <div className="space-y-2">
+                                <Label htmlFor="task-status">Status</Label>
+                                <Select value={selectedTask.status} onValueChange={(v: 'To Do' | 'In Progress' | 'Completed') => handleClientTaskStatusChange(v)}>
+                                    <SelectTrigger id="task-status"><SelectValue /></SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="To Do">To Do</SelectItem>
+                                        <SelectItem value="In Progress">In Progress</SelectItem>
+                                        <SelectItem value="Completed">Completed</SelectItem>
+                                    </SelectContent>
+                                </Select>
+                            </div>
+                        </div>
+                    )}
+                    <DialogFooter>
+                        <Button variant="outline" onClick={() => setTaskViewOpen(false)}>Close</Button>
+                        <Button onClick={handleClientTaskMarkComplete}>Mark as Complete</Button>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>

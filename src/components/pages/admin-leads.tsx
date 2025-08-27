@@ -126,6 +126,8 @@ export function AdminLeadsPage() {
         });
     };
 
+    const templateHeaders = ['name','company','email','phone','status','source','owner'];
+
     const handleImportLeads = async () => {
         if (!importFile) {
             toast({ title: 'No file selected', description: 'Choose a .csv file to import.', variant: 'destructive' });
@@ -159,21 +161,26 @@ export function AdminLeadsPage() {
                 return;
             }
             let created = 0;
-            const owner = salesTeam[0] || { name: 'Admin', avatar: '' };
+            const defaultOwner = salesTeam[0] || { name: 'Admin', avatar: '' };
             records.forEach(r => {
                 const name = r['name'] || '';
                 const email = r['email'] || '';
                 const company = r['company'] || '';
                 const phone = r['phone'] || '';
                 if (!company || !name || !email) return;
+                const statusCsv = (r['status'] || '').trim();
+                const status: Lead['status'] = (['New','Contacted','Qualified','Unqualified'] as const).includes(statusCsv as any) ? statusCsv as any : 'New';
+                const sourceCsv = (r['source'] || 'Import').trim();
+                const ownerFromCsv = (r['owner'] || '').trim();
+                const owner = ownerFromCsv ? { name: ownerFromCsv, avatar: '' } : defaultOwner;
                 const lead: Lead = {
                     id: Date.now() + Math.floor(Math.random()*1000),
                     name,
                     company,
                     email,
                     phone,
-                    status: 'New',
-                    source: 'Import',
+                    status,
+                    source: sourceCsv,
                     owner,
                     lastContacted: new Date().toISOString(),
                     createdDate: new Date().toISOString(),
@@ -192,21 +199,33 @@ export function AdminLeadsPage() {
     };
 
     const handleDownloadSample = () => {
-        const headers = ['name','company','email','phone'];
+        const headers = templateHeaders;
         const sampleRows = [
-            ['Jane Doe','Innovate Legal','jane.doe@innovatelegal.com','+1-202-555-0199'],
-            ['John Smith','Orbit Law','john.smith@orbitlaw.com','+1-202-555-0120']
+            ['Jane Doe','Innovate Legal','jane.doe@innovatelegal.com','+1-202-555-0199','New','Website Form','Alice Manager'],
+            ['John Smith','Orbit Law','john.smith@orbitlaw.com','+1-202-555-0120','Contacted','Referral','Bob Lead']
         ];
         const csv = [headers.join(','), ...sampleRows.map(r => r.map(v => `"${(v||'').replace(/"/g,'""')}"`).join(','))].join('\n');
         const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'firm-leads-sample.csv';
+        a.download = 'firm-leads-template.csv';
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
+    };
+
+    const handleDownloadExcelTemplate = () => {
+        const ws = XLSX.utils.aoa_to_sheet([templateHeaders]);
+        const samples = [
+            ['Jane Doe','Innovate Legal','jane.doe@innovatelegal.com','+1-202-555-0199','New','Website Form','Alice Manager'],
+            ['John Smith','Orbit Law','john.smith@orbitlaw.com','+1-202-555-0120','Contacted','Referral','Bob Lead']
+        ];
+        XLSX.utils.sheet_add_aoa(ws, samples, { origin: 'A2' });
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'Firm Leads Template');
+        XLSX.writeFile(wb, 'firm-leads-template.xlsx');
     };
 
     const handleAddLead = () => {
@@ -407,11 +426,16 @@ export function AdminLeadsPage() {
                             <Input id="import-file" type="file" accept=".csv, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/vnd.ms-excel" onChange={handleFileChange} />
                         </div>
                         <p className="text-sm text-muted-foreground">
-                            Ensure your file has columns for 'name', 'company', 'email', and 'phone'.
+                            Supported columns: {templateHeaders.join(', ')}. Extra columns are ignored.
                         </p>
-                        <Button type="button" variant="outline" onClick={handleDownloadSample}>
-                            <Download className="mr-2 h-4 w-4" /> Download Sample Template
-                        </Button>
+                        <div className="flex gap-2 flex-wrap">
+                          <Button type="button" variant="outline" onClick={handleDownloadSample}>
+                              <Download className="mr-2 h-4 w-4" /> Download CSV Template
+                          </Button>
+                          <Button type="button" variant="outline" onClick={handleDownloadExcelTemplate}>
+                              <Download className="mr-2 h-4 w-4" /> Download Excel Template
+                          </Button>
+                        </div>
                     </div>
                     <DialogFooter>
                         <Button variant="outline" onClick={() => setIsImportOpen(false)}>Cancel</Button>

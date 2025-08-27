@@ -13,12 +13,23 @@ type Question = {
   showIf?: (answers: Record<string, any>) => boolean;
 };
 
-// Step configuration with conditional spouse/children and French language
+// Step configuration with conditional spouse/children and French language (expanded for CRS)
 const BASE_QUESTIONS: Question[] = [
   { key: "age", label: "What is your age?", type: "number", min: 18, max: 60 },
   { key: "education", label: "Highest education completed?", type: "select", options: ["High School", "Diploma", "Bachelor", "Master", "PhD"] },
-  { key: "englishClb", label: "English level (CLB)", type: "select", options: ["CLB4", "CLB5", "CLB6", "CLB7", "CLB8", "CLB9", "CLB10"] },
+  { key: "firstLanguage", label: "What is your first official language?", type: "select", options: ["English", "French"] },
+  { key: "englishAssessment", label: "English test type", type: "select", options: ["CLB", "IELTS"] },
+  { key: "englishClb", label: "English level (CLB)", type: "select", options: ["None", "CLB4", "CLB5", "CLB6", "CLB7", "CLB8", "CLB9", "CLB10"], showIf: (a) => (a.englishAssessment || "CLB") === "CLB" },
+  { key: "ieltsListening", label: "IELTS Listening band", type: "number", min: 0, max: 9, showIf: (a) => a.englishAssessment === "IELTS" },
+  { key: "ieltsReading", label: "IELTS Reading band", type: "number", min: 0, max: 9, showIf: (a) => a.englishAssessment === "IELTS" },
+  { key: "ieltsWriting", label: "IELTS Writing band", type: "number", min: 0, max: 9, showIf: (a) => a.englishAssessment === "IELTS" },
+  { key: "ieltsSpeaking", label: "IELTS Speaking band", type: "number", min: 0, max: 9, showIf: (a) => a.englishAssessment === "IELTS" },
   { key: "frenchClb", label: "French level (CLB)", type: "select", options: ["None", "CLB4", "CLB5", "CLB6", "CLB7", "CLB8", "CLB9", "CLB10"] },
+  // Primary French per-skill bands (optional for CRS second language; required here only if first language is French)
+  { key: "frenchListening", label: "French Listening band (0–9)", type: "number", min: 0, max: 9, showIf: (a) => a.firstLanguage === "French" },
+  { key: "frenchReading", label: "French Reading band (0–9)", type: "number", min: 0, max: 9, showIf: (a) => a.firstLanguage === "French" },
+  { key: "frenchWriting", label: "French Writing band (0–9)", type: "number", min: 0, max: 9, showIf: (a) => a.firstLanguage === "French" },
+  { key: "frenchSpeaking", label: "French Speaking band (0–9)", type: "number", min: 0, max: 9, showIf: (a) => a.firstLanguage === "French" },
   { key: "work", label: "Years of skilled work experience (outside Canada)?", type: "number", min: 0, max: 30 },
   { key: "canadianWorkYears", label: "Years of skilled work experience in Canada?", type: "number", min: 0, max: 30 },
   { key: "jobOffer", label: "Do you have a valid job offer in Canada?", type: "boolean" },
@@ -31,6 +42,11 @@ const BASE_QUESTIONS: Question[] = [
   { key: "spouseEducation", label: "Spouse highest education", type: "select", options: ["High School", "Diploma", "Bachelor", "Master", "PhD"], showIf: (a) => a.maritalStatus === "Married" },
   { key: "spouseEnglishClb", label: "Spouse English level (CLB)", type: "select", options: ["None", "CLB4", "CLB5", "CLB6", "CLB7", "CLB8", "CLB9", "CLB10"], showIf: (a) => a.maritalStatus === "Married" },
   { key: "spouseFrenchClb", label: "Spouse French level (CLB)", type: "select", options: ["None", "CLB4", "CLB5", "CLB6", "CLB7", "CLB8", "CLB9", "CLB10"], showIf: (a) => a.maritalStatus === "Married" },
+  { key: "spouseCanadianWorkYears", label: "Spouse Canadian work experience (years)", type: "number", min: 0, max: 30, showIf: (a) => a.maritalStatus === "Married" },
+  { key: "spouseListening", label: "Spouse language Listening band (0–9)", type: "number", min: 0, max: 9, showIf: (a) => a.maritalStatus === "Married" },
+  { key: "spouseReading", label: "Spouse language Reading band (0–9)", type: "number", min: 0, max: 9, showIf: (a) => a.maritalStatus === "Married" },
+  { key: "spouseWriting", label: "Spouse language Writing band (0–9)", type: "number", min: 0, max: 9, showIf: (a) => a.maritalStatus === "Married" },
+  { key: "spouseSpeaking", label: "Spouse language Speaking band (0–9)", type: "number", min: 0, max: 9, showIf: (a) => a.maritalStatus === "Married" },
 ];
 
 function clbPoints(clb: string, scale: "primary" | "spouse" = "primary") {
@@ -40,6 +56,19 @@ function clbPoints(clb: string, scale: "primary" | "spouse" = "primary") {
   const tablePrimary = [0, 2, 4, 8, 12, 16, 20];
   const tableSpouse = [0, 1, 2, 3, 4, 5, 6];
   return scale === "primary" ? tablePrimary[i] : tableSpouse[i];
+}
+
+// Simplified IELTS-to-CLB mapping (heuristic for screening only)
+function ieltsBandToClb(band: number): string {
+  const b = Number(band || 0);
+  if (b >= 8) return "CLB10";
+  if (b >= 7) return "CLB9";
+  if (b >= 6) return "CLB8";
+  if (b >= 5) return "CLB7";
+  if (b >= 4.5) return "CLB6";
+  if (b >= 4) return "CLB5";
+  if (b > 0) return "CLB4";
+  return "None";
 }
 
 function frenchBonus(clb: string) {
@@ -79,8 +108,21 @@ function calculateScore(answers: Record<string, any>) {
   // Education
   score += educationPoints(answers.education);
 
-  // English (primary)
-  score += clbPoints(answers.englishClb, "primary");
+  // English (primary) — supports CLB or IELTS per-skill (uses min CLB across skills)
+  const englishType = answers.englishAssessment || "CLB";
+  let effectiveClb = (answers.englishClb as string) || "";
+  if (englishType === "IELTS") {
+    const clbs = [
+      ieltsBandToClb(answers.ieltsListening),
+      ieltsBandToClb(answers.ieltsReading),
+      ieltsBandToClb(answers.ieltsWriting),
+      ieltsBandToClb(answers.ieltsSpeaking),
+    ];
+    const order = ["None", "CLB4", "CLB5", "CLB6", "CLB7", "CLB8", "CLB9", "CLB10"];
+    const minIdx = Math.min(...clbs.map(c => Math.max(0, order.indexOf(c))));
+    effectiveClb = order[minIdx] === "None" ? "" : order[minIdx];
+  }
+  score += clbPoints(effectiveClb, "primary");
 
   // French bonus
   score += frenchBonus(answers.frenchClb);
@@ -155,6 +197,18 @@ export const IntakeScoreQuestionnaire: React.FC<{
       next.spouseEducation = "";
       next.spouseEnglishClb = "";
       next.spouseFrenchClb = "";
+      next.spouseCanadianWorkYears = 0;
+      next.spouseListening = undefined;
+      next.spouseReading = undefined;
+      next.spouseWriting = undefined;
+      next.spouseSpeaking = undefined;
+    }
+    if (key === "firstLanguage" && val !== "French") {
+      // Clear primary French bands if not French-first
+      next.frenchListening = undefined;
+      next.frenchReading = undefined;
+      next.frenchWriting = undefined;
+      next.frenchSpeaking = undefined;
     }
     setAnswers(next);
   };

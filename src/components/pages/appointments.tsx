@@ -42,9 +42,58 @@ const AppointmentCard = ({ appointment }: { appointment: Appointment }) => {
 
 export function AppointmentsPage() {
     const { toast } = useToast();
-    const { appointments, clients } = useGlobalData();
+    const { appointments, clients, addAppointment } = useGlobalData();
     const [selectedDate, setSelectedDate] = useState<Date | undefined>(new Date());
     const [isScheduling, setIsScheduling] = useState(false);
+    // Scheduling form state
+    const [schedClientId, setSchedClientId] = useState<string | undefined>(undefined);
+    const [schedDate, setSchedDate] = useState<string>(() => format(new Date(), 'yyyy-MM-dd'));
+    const [schedTime, setSchedTime] = useState<string>('10:00');
+    const [schedType, setSchedType] = useState<string>('Consultation');
+    const [schedNotes, setSchedNotes] = useState<string>('');
+
+    // ICS export helper
+    const exportICS = () => {
+        if (!schedClientId) {
+            toast({ title: 'Select a client', description: 'Choose a client before exporting.' });
+            return;
+        }
+        const client = clients.find(c => c.id.toString() === schedClientId);
+        if (!client) {
+            toast({ title: 'Invalid client', description: 'Please choose a valid client.' });
+            return;
+        }
+        const start = new Date(`${schedDate}T${schedTime}:00Z`);
+        const end = new Date(start.getTime() + 60 * 60 * 1000); // 1h default
+        const fmt = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+        const uid = `${Date.now()}@herucrm.local`;
+        const lines = [
+            'BEGIN:VCALENDAR',
+            'VERSION:2.0',
+            'PRODID:-//HeruCRM//Appointments//EN',
+            'CALSCALE:GREGORIAN',
+            'METHOD:PUBLISH',
+            'BEGIN:VEVENT',
+            `UID:${uid}`,
+            `DTSTAMP:${fmt(new Date())}`,
+            `DTSTART:${fmt(start)}`,
+            `DTEND:${fmt(end)}`,
+            `SUMMARY:${schedType}: ${client.name}`,
+            `DESCRIPTION:${schedNotes?.replace(/\n/g, '\\n') ?? ''}`,
+            'END:VEVENT',
+            'END:VCALENDAR',
+        ].join('\r\n');
+        const blob = new Blob([lines], { type: 'text/calendar;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${client.name}-${schedType}-${schedDate}.ics`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        toast({ title: 'ICS downloaded', description: 'Open the file to add it to your calendar.' });
+    };
 
     const { upcomingAppointments, pastAppointments, appointmentDates } = useMemo(() => {
         const upcoming = appointments
@@ -68,10 +117,31 @@ export function AppointmentsPage() {
     }, [selectedDate, appointments]);
 
     const handleScheduleAppointment = () => {
+        if (!schedClientId) {
+            toast({ title: 'Select a client', description: 'Please choose a client for the appointment.' });
+            return;
+        }
+        const client = clients.find(c => c.id.toString() === schedClientId);
+        if (!client) {
+            toast({ title: 'Invalid client', description: 'Please choose a valid client.' });
+            return;
+        }
+        const dt = new Date(`${schedDate}T${schedTime}:00`);
+        const appt = {
+            id: Date.now(),
+            clientId: client.id,
+            name: client.name,
+            dateTime: dt.toISOString(),
+            type: schedType,
+            avatar: client.avatar,
+            status: dt.getTime() > Date.now() ? 'Upcoming' as const : 'Completed' as const,
+        };
+        addAppointment(appt);
         toast({
-            title: "Appointment Scheduled!",
-            description: "The appointment has been added to your calendar.",
+            title: 'Appointment Scheduled!',
+            description: 'The appointment has been added to your calendar.',
         });
+        // reset minimal state and close
         setIsScheduling(false);
     }
 
@@ -94,7 +164,7 @@ export function AppointmentsPage() {
                         <div className="space-y-4 py-4">
                             <div className="space-y-2">
                                 <Label htmlFor="client-select">Client</Label>
-                                <Select>
+                                <Select onValueChange={setSchedClientId} value={schedClientId}>
                                     <SelectTrigger id="client-select">
                                         <SelectValue placeholder="Select a client" />
                                     </SelectTrigger>
@@ -108,16 +178,16 @@ export function AppointmentsPage() {
                             <div className="grid grid-cols-2 gap-4">
                                 <div className="space-y-2">
                                     <Label htmlFor="date">Date</Label>
-                                    <Input id="date" type="date" defaultValue={format(new Date(), 'yyyy-MM-dd')} />
+                                    <Input id="date" type="date" value={schedDate} onChange={(e) => setSchedDate(e.target.value)} />
                                 </div>
                                 <div className="space-y-2">
                                     <Label htmlFor="time">Time</Label>
-                                    <Input id="time" type="time" defaultValue="10:00" />
+                                    <Input id="time" type="time" value={schedTime} onChange={(e) => setSchedTime(e.target.value)} />
                                 </div>
                             </div>
                             <div className="space-y-2">
                                 <Label htmlFor="type-select">Appointment Type</Label>
-                                <Select>
+                                <Select onValueChange={setSchedType} value={schedType}>
                                     <SelectTrigger id="type-select">
                                         <SelectValue placeholder="Select a type" />
                                     </SelectTrigger>
@@ -131,10 +201,12 @@ export function AppointmentsPage() {
                             </div>
                             <div className="space-y-2">
                                 <Label htmlFor="notes">Notes</Label>
-                                <Textarea id="notes" placeholder="Optional notes for the appointment..." />
+                                <Textarea id="notes" placeholder="Optional notes for the appointment..." value={schedNotes} onChange={(e) => setSchedNotes(e.target.value)} />
                             </div>
                         </div>
-                        <DialogFooter>
+                        <DialogFooter className="gap-2">
+                            <Button variant="outline" onClick={exportICS}>Download .ics</Button>
+                            <div className="flex-1" />
                             <Button variant="outline" onClick={() => setIsScheduling(false)}>Cancel</Button>
                             <Button onClick={handleScheduleAppointment}>Schedule</Button>
                         </DialogFooter>

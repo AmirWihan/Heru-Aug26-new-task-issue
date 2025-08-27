@@ -86,6 +86,7 @@ export function AdminLeadDetailSheet({ lead, isOpen, onOpenChange, onConvert }: 
                 priority: followUpTaskPriority,
                 status: 'To Do',
             };
+            try { console.log('[AdminLeadDetailSheet] addTask() follow-up', newTask); } catch {}
             addTask(newTask); // Add to global tasks
         }
 

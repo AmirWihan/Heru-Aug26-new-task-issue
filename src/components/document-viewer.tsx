@@ -31,8 +31,9 @@ export function DocumentViewer({ isOpen, onOpenChange, document }: DocumentViewe
     const [pageNumber, setPageNumber] = useState(1);
     const [scale, setScale] = useState(1.0);
 
-    // Using a public placeholder PDF for demonstration purposes.
-    const fileUrl = 'https://unpkg.com/pdfjs-dist@3.4.120/web/compressed.tracemonkey-pldi-09.pdf';
+    // Prefer the provided document URL; fall back to a public placeholder PDF.
+    const placeholderPdf = 'https://unpkg.com/pdfjs-dist@3.4.120/web/compressed.tracemonkey-pldi-09.pdf';
+    const fileUrl = document?.url || placeholderPdf;
 
     function onDocumentLoadSuccess({ numPages }: { numPages: number }) {
         setNumPages(numPages);
@@ -75,10 +76,10 @@ export function DocumentViewer({ isOpen, onOpenChange, document }: DocumentViewe
                 </DialogHeader>
                 <div className="bg-muted flex-1 overflow-auto flex items-start justify-center p-4">
                     <Document
-                        file={fileUrl} // Using the placeholder URL
+                        file={fileUrl}
                         onLoadSuccess={onDocumentLoadSuccess}
                         loading={<div className="flex items-center gap-2 text-muted-foreground"><Loader2 className="h-5 w-5 animate-spin" /><span>Loading PDF...</span></div>}
-                        error={<div className="text-destructive">Failed to load PDF.</div>}
+                        error={<div className="text-destructive">Failed to load PDF. {document?.url ? <a className="underline ml-2" href={document.url} target="_blank" rel="noopener noreferrer">Open original</a> : null}</div>}
                     >
                         <Page pageNumber={pageNumber} scale={scale} renderTextLayer={false} />
                     </Document>
@@ -95,6 +96,9 @@ export function DocumentViewer({ isOpen, onOpenChange, document }: DocumentViewe
                         <Button variant="ghost" size="icon" onClick={() => setScale(s => s + 0.1)} disabled={scale >= 2}><ZoomIn /></Button>
                     </div>
                     <div className="flex items-center gap-2">
+                        {document?.url && (
+                          <Button variant="outline" onClick={() => window.open(document.url!, '_blank', 'noopener,noreferrer')}>Open Original</Button>
+                        )}
                         <Button variant="outline" onClick={handleSave}><Save className="mr-2 h-4 w-4" />Save</Button>
                         <Button variant="outline" onClick={handleDownload} disabled={!can('deleteExport')}>
                           <Download className="mr-2 h-4 w-4" />Export

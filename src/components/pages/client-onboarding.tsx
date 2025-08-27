@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Progress } from '@/components/ui/progress';
 import { Separator } from '@/components/ui/separator';
-import { calculateCrsScore, CrsInputSchema, type CrsOutput } from '@/ai/flows/crs-calculator';
+import { CrsInputSchema, type CrsOutput } from '@/ai/schemas/crs';
 import { useToast } from '@/hooks/use-toast';
 import { Loader2, Sparkles, ArrowRight, ArrowLeft } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -21,7 +21,7 @@ import { Label } from '@/components/ui/label';
 import { useGlobalData } from '@/context/GlobalDataContext';
 
 
-const crsSchema = CrsInputSchema.refine(data => {
+const crsSchema = CrsInputSchema.refine((data: z.infer<typeof CrsInputSchema>) => {
     if (data.maritalStatus === 'married') {
         return !!data.spouse;
     }
@@ -82,7 +82,13 @@ export function ClientOnboarding({ onOnboardingComplete }: ClientOnboardingProps
         setResult(null);
 
         try {
-            const response = await calculateCrsScore(data);
+            const res = await fetch('/api/crs', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(data),
+            });
+            if (!res.ok) throw new Error('CRS API failed');
+            const response: CrsOutput = await res.json();
             setResult(response);
             setCurrentStep(steps.length);
             

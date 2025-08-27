@@ -8,7 +8,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { irccNewsData, reportsData, type Task, dashboardData } from "@/lib/data";
 import { useToast } from "@/hooks/use-toast";
-import { format } from "date-fns";
+import { format, isSameDay, isFuture } from "date-fns";
 import { TeamPerformance } from "../sales-team-performance";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis, Line, LineChart, PieChart, Pie } from "recharts";
 import { ChartContainer, ChartTooltipContent } from "@/components/ui/chart";
@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils";
 import { Progress } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Switch } from "@/components/ui/switch";
+import Link from 'next/link';
 
 const StatCard = ({ title, value, icon: Icon, change, changeType, footer, onClick, trend }: { 
     title: string, 
@@ -157,7 +158,11 @@ export function DashboardPage({ setPage }: { setPage: (page: string) => void }) 
         }
     }
     const { toast } = useToast();
-    const { clients, tasks, userProfile, teamMembers, addTask, getWorkspaceBackup, saveDailyBackup, isAutoBackupEnabled, setAutoBackupEnabled, getCurrentWorkspaceKey } = useGlobalData();
+    const { clients, tasks, appointments, notifications, userProfile, teamMembers, addTask, getWorkspaceBackup, saveDailyBackup, isAutoBackupEnabled, setAutoBackupEnabled, getCurrentWorkspaceKey } = useGlobalData();
+    // Debug render log for tasks on dashboard
+    useEffect(() => {
+        try { console.log('[DashboardPage] render. tasks length:', tasks.length); } catch {}
+    }, [tasks]);
     const [isAnalyzing, setIsAnalyzing] = useState(false);
     const [riskAlerts, setRiskAlerts] = useState<ClientAlert[] | null>(null);
     const [selectedAlert, setSelectedAlert] = useState<ClientAlert | null>(null);
@@ -251,6 +256,7 @@ export function DashboardPage({ setPage }: { setPage: (page: string) => void }) 
             status: 'To Do',
         };
 
+        try { console.log('[DashboardPage] addTask() from risk alert', newTask); } catch {}
         addTask(newTask);
         toast({
             title: "Task Assigned",
@@ -264,8 +270,13 @@ export function DashboardPage({ setPage }: { setPage: (page: string) => void }) 
 
     const activeClients = clients.filter(c => c.status === 'Active').length;
     const pendingApplications = clients.filter(c => c.caseSummary.currentStatus === 'Pending Review').length;
-    const upcomingAppointments = 5; // This would come from appointments data
+    const upcomingAppointments = appointments.filter(a => isFuture(new Date(a.dateTime))).length;
     const monthlyRevenue = 61000;
+    const meetingsToday = appointments.filter(a => isSameDay(new Date(a.dateTime), new Date())).length;
+    const nextUpcoming = appointments
+        .filter(a => isFuture(new Date(a.dateTime)))
+        .sort((a, b) => new Date(a.dateTime).getTime() - new Date(b.dateTime).getTime())
+        .slice(0, 5);
 
     const handleBackupNow = () => {
         const key = getCurrentWorkspaceKey();
@@ -305,17 +316,17 @@ export function DashboardPage({ setPage }: { setPage: (page: string) => void }) 
   )}
 </div>
 <p className="text-white mt-2">Here's what's happening with your practice today.</p>
-                        </div>
-                        {/* Right: Today Tasks/Meetings */}
-                        <div className="flex flex-col items-end min-w-[180px] md:pl-8">
-                            <div className="bg-white/10 rounded-lg px-4 py-3 text-white shadow-sm flex flex-col gap-1 items-end w-full">
-                                <span className="font-semibold text-lg">{tasks?.filter(t => t.dueDate && new Date(t.dueDate).toDateString() === new Date().toDateString()).length || 0} tasks today</span>
-                                <span className="font-semibold text-lg">5 meetings today</span>
-                            </div>
-                        </div>
-                    </div>
-                </CardContent>
-            </Card>
+                      </div>
+                      {/* Right: Today Tasks/Meetings */}
+                      <div className="flex flex-col items-end min-w-[180px] md:pl-8">
+                          <div className="bg-white/10 rounded-lg px-4 py-3 text-white shadow-sm flex flex-col gap-1 items-end w-full">
+                                <span className="font-semibold text-lg">{tasks?.filter(t => t.dueDate && isSameDay(new Date(t.dueDate), new Date())).length || 0} tasks today</span>
+                                <span className="font-semibold text-lg">{meetingsToday} meetings today</span>
+                          </div>
+                      </div>
+                  </div>
+              </CardContent>
+          </Card>
             {/* Stats Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-6">
                 <Card className="shadow-sm cursor-pointer hover:shadow-lg transition" onClick={() => setPage('clients')}>
@@ -422,7 +433,11 @@ export function DashboardPage({ setPage }: { setPage: (page: string) => void }) 
                                     badgeVariant = 'outline';
                                 }
                                 return (
-                                    <div key={client.id} className="flex items-center justify-between">
+                                    <Link
+                                        key={client.id}
+                                        href={`/lawyer/clients/${client.id}`}
+                                        className="flex items-center justify-between rounded-md px-2 py-2 hover:bg-muted/50 focus:bg-muted/50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary"
+                                    >
                                         <div className="flex items-center gap-3 min-w-0">
                                             <Avatar className="h-10 w-10">
                                                 <AvatarImage src={client.avatar} alt={client.name} />
@@ -439,7 +454,7 @@ export function DashboardPage({ setPage }: { setPage: (page: string) => void }) 
                                         <Badge variant={badgeVariant} className="text-xs px-3 py-1 rounded-full">
                                             {status || client.caseSummary.currentStatus}
                                         </Badge>
-                                    </div>
+                                    </Link>
                                 );
                             })}
                         </div>
@@ -575,6 +590,38 @@ export function DashboardPage({ setPage }: { setPage: (page: string) => void }) 
             {/* Backup Controls moved to Settings > Data */}
 
             {/* Charts Section */}
+            {/* Upcoming Appointments */}
+            <Card className="border-0 shadow-sm">
+                <CardHeader>
+                    <CardTitle className="flex items-center gap-2">
+                        <CalendarCheck className="h-5 w-5 text-green-600" />
+                        Upcoming Appointments
+                    </CardTitle>
+                    <CardDescription>Next few scheduled meetings from your calendar.</CardDescription>
+                </CardHeader>
+                <CardContent>
+                    {nextUpcoming.length === 0 ? (
+                        <p className="text-sm text-muted-foreground">No upcoming appointments.</p>
+                    ) : (
+                        <div className="space-y-3">
+                            {nextUpcoming.map(a => (
+                                <div key={a.id} className="flex items-center justify-between p-3 rounded-md bg-muted/30">
+                                    <div className="min-w-0">
+                                        <p className="text-sm font-medium truncate">{a.name}</p>
+                                        <p className="text-xs text-muted-foreground truncate">
+                                            {format(new Date(a.dateTime), 'PPpp')} • {a.type}
+                                        </p>
+                                    </div>
+                                    <Badge variant="outline">{a.status}</Badge>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </CardContent>
+                <CardFooter>
+                    <Button variant="outline" onClick={() => setPage('appointments')}>View Calendar</Button>
+                </CardFooter>
+            </Card>
             <Tabs defaultValue="revenue" className="space-y-4">
                 <TabsList className="grid w-full grid-cols-3">
                     <TabsTrigger value="revenue">Revenue Trend</TabsTrigger>

@@ -81,8 +81,15 @@ interface GlobalDataContextType {
     addClient: (client: Client) => void;
     updateClient: (updatedClient: Client) => void;
     addTask: (task: Task) => void;
+    updateTask: (id: number, updates: Partial<Task>) => void;
+    addAppointment: (appointment: Appointment) => void;
+    updateAppointment: (id: number, updates: Partial<Appointment>) => void;
+    deleteAppointment: (id: number) => void;
     addNotification: (notification: Notification) => void;
     updateNotification: (id: number, updates: Partial<Notification>) => void;
+    // Calendar integrations (simulated in offline mode)
+    calendarIntegrations: { googleConnected: boolean; outlookConnected: boolean };
+    setCalendarIntegration: (provider: 'google' | 'outlook', connected: boolean) => void;
     logos: { [key: string]: string };
     setWorkspaceLogo: (key: string, src: string | null) => void;
     // Appearance (tenant-scoped)
@@ -148,6 +155,7 @@ export function GlobalDataProvider({ children }: { children: ReactNode }) {
     const [leads, setLeads] = useState<Lead[]>(staticLeads);
     const [clientLeads, setClientLeads] = useState<ClientLead[]>(staticClientLeads);
     const [invitations, setInvitations] = useState<ClientInvitation[]>([]);
+    const [calendarIntegrations, setCalendarIntegrations] = useState<{ googleConnected: boolean; outlookConnected: boolean }>({ googleConnected: false, outlookConnected: false });
 
     const [logos, setLogos] = useState<{ [key: string]: string }>({});
     const [theme, setThemeState] = useState('blue'); // legacy fallback color id
@@ -230,17 +238,19 @@ export function GlobalDataProvider({ children }: { children: ReactNode }) {
         });
     }, [theme, themePrefs, rolePermsByWorkspace]);
 
+    const hasHydratedRef = useRef(false);
     useEffect(() => {
         try {
             const storedPrefs = localStorage.getItem(LOCAL_STORAGE_KEY);
             if (storedPrefs) {
-                const { theme: storedTheme, logos: storedLogos, themePrefs: storedThemePrefs, rolePermsByWorkspace: storedRolePerms, autoBackupEnabledByWorkspace: storedAutoBackup, backupScheduleByWorkspace: storedBackupSchedule } = JSON.parse(storedPrefs);
+                const { theme: storedTheme, logos: storedLogos, themePrefs: storedThemePrefs, rolePermsByWorkspace: storedRolePerms, autoBackupEnabledByWorkspace: storedAutoBackup, backupScheduleByWorkspace: storedBackupSchedule, calendarIntegrations: storedCal } = JSON.parse(storedPrefs);
                 if (storedTheme) setThemeState(storedTheme);
                 if (storedLogos) setLogos(storedLogos);
                 if (storedThemePrefs) setThemePrefs(storedThemePrefs);
                 if (storedRolePerms) setRolePermsByWorkspace(storedRolePerms);
                 if (storedAutoBackup) setAutoBackupEnabledByWorkspace(storedAutoBackup);
                 if (storedBackupSchedule) setBackupScheduleByWorkspace(storedBackupSchedule);
+                if (storedCal) setCalendarIntegrations(storedCal);
             }
             // Load persisted data for leads and clientLeads if available
             const storedLeads = localStorage.getItem('data:leads');
@@ -250,6 +260,23 @@ export function GlobalDataProvider({ children }: { children: ReactNode }) {
             const storedClientLeads = localStorage.getItem('data:clientLeads');
             if (storedClientLeads) {
                 try { setClientLeads(JSON.parse(storedClientLeads)); } catch {}
+            }
+            // Load persisted tasks if available, but MERGE on first hydration to avoid dropping tasks created pre-hydration
+            const storedTasks = localStorage.getItem('data:tasks');
+            if (!hasHydratedRef.current) {
+                if (storedTasks) {
+                    try {
+                        const parsed: Task[] = JSON.parse(storedTasks);
+                        setTasks(prev => {
+                            // Merge by id, favoring in-memory tasks (which may include just-created ones)
+                            const map = new Map<number, Task>();
+                            prev.forEach(t => map.set(t.id, t));
+                            parsed.forEach(t => { if (!map.has(t.id)) map.set(t.id, t); });
+                            return Array.from(map.values());
+                        });
+                    } catch {}
+                }
+                hasHydratedRef.current = true;
             }
             // Hydrate user profile (offline mode persistence)
             const storedProfile = localStorage.getItem('auth:userProfile');
@@ -270,6 +297,10 @@ export function GlobalDataProvider({ children }: { children: ReactNode }) {
     useEffect(() => {
         try { localStorage.setItem('data:clientLeads', JSON.stringify(clientLeads)); } catch {}
     }, [clientLeads]);
+    // Persist tasks for offline sync across pages
+    useEffect(() => {
+        try { localStorage.setItem('data:tasks', JSON.stringify(tasks)); } catch {}
+    }, [tasks]);
 
     // ===== RBAC tenant-scoped permissions =====
     type PermissionKey = 'viewManageTeam' | 'financials' | 'deleteExport' | 'highLevelSettings' | 'editData' | 'viewData';
@@ -568,6 +599,18 @@ export function GlobalDataProvider({ children }: { children: ReactNode }) {
 
     const updateLead = useCallback((updatedLead: Lead) => {
         setLeads(prev => prev.map(l => l.id === updatedLead.id ? updatedLead : l));
+        // Keep task-linked display names/avatars in sync when a Lead is renamed
+        setTasks(prev => prev.map(t => {
+            if (t?.client?.id === updatedLead.id) {
+                const nextClient = {
+                    ...t.client,
+                    name: (updatedLead as any).name || t.client.name,
+                    avatar: ((updatedLead as any).avatar ?? t.client.avatar) as string,
+                };
+                return { ...t, client: nextClient };
+            }
+            return t;
+        }));
     }, []);
 
     const addClientLead = useCallback((lead: ClientLead) => {
@@ -576,6 +619,18 @@ export function GlobalDataProvider({ children }: { children: ReactNode }) {
 
     const updateClientLead = useCallback((updatedLead: ClientLead) => {
         setClientLeads(prev => prev.map(l => l.id === updatedLead.id ? updatedLead : l));
+        // Also propagate to any tasks that reference this lead as their client field
+        setTasks(prev => prev.map(t => {
+            if (t?.client?.id === updatedLead.id) {
+                const nextClient = {
+                    ...t.client,
+                    name: updatedLead.name || t.client.name,
+                    avatar: ((updatedLead as any).avatar ?? t.client.avatar) as string,
+                };
+                return { ...t, client: nextClient };
+            }
+            return t;
+        }));
     }, []);
 
     const addTeamMember = useCallback((member: TeamMember) => {
@@ -589,6 +644,18 @@ export function GlobalDataProvider({ children }: { children: ReactNode }) {
 
     const updateClient = useCallback((updatedClient: Client) => {
         setClients(prev => prev.map(c => c.id === updatedClient.id ? updatedClient : c));
+        // Keep task-linked display names/avatars in sync when a Client is renamed
+        setTasks(prev => prev.map(t => {
+            if (t?.client?.id === updatedClient.id) {
+                const nextClient = {
+                    ...t.client,
+                    name: updatedClient.name || t.client.name,
+                    avatar: (updatedClient.avatar ?? t.client.avatar) as string,
+                };
+                return { ...t, client: nextClient };
+            }
+            return t;
+        }));
         setUserProfile(currentProfile => {
             if (currentProfile && currentProfile.id === updatedClient.id) {
                 // Only merge if currentProfile is a Client or TeamMember
@@ -619,7 +686,87 @@ export function GlobalDataProvider({ children }: { children: ReactNode }) {
     }, [userProfile, updateUserProfile]);
 
     const addTask = useCallback((task: Task) => {
-        setTasks(prev => [task, ...prev]);
+        try { console.log('[GlobalData] addTask called:', task); } catch {}
+        setTasks(prev => {
+            try { console.log('[GlobalData] addTask prev length:', prev.length); } catch {}
+            const next = [task, ...prev];
+            try { console.log('[GlobalData] addTask next length:', next.length); } catch {}
+            return next;
+        });
+    }, []);
+
+    const updateTask = useCallback((id: number, updates: Partial<Task>) => {
+        try { console.log('[GlobalData] updateTask called:', { id, updates }); } catch {}
+        setTasks(prev => {
+            const before = prev.find(t => t.id === id);
+            const next = prev.map(t => t.id === id ? { ...t, ...updates } : t);
+            const after = next.find(t => t.id === id);
+            try { console.log('[GlobalData] updateTask before->after:', { before, after }); } catch {}
+            return next;
+        });
+    }, []);
+
+    const addAppointment = useCallback((appointment: Appointment) => {
+        setAppointments(prev => [appointment, ...prev]);
+        // Emit notification for appointment creation
+        const note: Notification = {
+            id: Date.now(),
+            date: new Date().toISOString(),
+            title: 'Appointment Scheduled',
+            message: `${appointment.name} • ${new Date(appointment.dateTime).toLocaleString()} (${appointment.type})`,
+            target: 'Lawyers',
+            isRead: false,
+        };
+        setNotifications(prev => [note, ...prev]);
+        // Simulate external calendar syncs if connected
+        if (calendarIntegrations.googleConnected) {
+            const g: Notification = {
+                id: Date.now() + 1,
+                date: new Date().toISOString(),
+                title: 'Google Calendar Synced',
+                message: `Event created for ${appointment.name}`,
+                target: 'Lawyers',
+                isRead: false,
+            };
+            setNotifications(prev => [g, ...prev]);
+        }
+        if (calendarIntegrations.outlookConnected) {
+            const o: Notification = {
+                id: Date.now() + 2,
+                date: new Date().toISOString(),
+                title: 'Outlook Calendar Synced',
+                message: `Event created for ${appointment.name}`,
+                target: 'Lawyers',
+                isRead: false,
+            };
+            setNotifications(prev => [o, ...prev]);
+        }
+    }, [calendarIntegrations]);
+
+    const updateAppointment = useCallback((id: number, updates: Partial<Appointment>) => {
+        setAppointments(prev => prev.map(a => a.id === id ? { ...a, ...updates } : a));
+        const note: Notification = {
+            id: Date.now(),
+            date: new Date().toISOString(),
+            title: 'Appointment Updated',
+            message: `Appointment #${id} has been updated`,
+            target: 'Lawyers',
+            isRead: false,
+        };
+        setNotifications(prev => [note, ...prev]);
+    }, []);
+
+    const deleteAppointment = useCallback((id: number) => {
+        setAppointments(prev => prev.filter(a => a.id !== id));
+        const note: Notification = {
+            id: Date.now(),
+            date: new Date().toISOString(),
+            title: 'Appointment Canceled',
+            message: `Appointment #${id} has been canceled`,
+            target: 'Lawyers',
+            isRead: false,
+        };
+        setNotifications(prev => [note, ...prev]);
     }, []);
 
     const addNotification = useCallback((notification: Notification) => {
@@ -628,6 +775,19 @@ export function GlobalDataProvider({ children }: { children: ReactNode }) {
 
     const updateNotification = useCallback((id: number, updates: Partial<Notification>) => {
         setNotifications(prev => prev.map(n => n.id === id ? { ...n, ...updates } : n));
+    }, []);
+
+    const setCalendarIntegration = useCallback((provider: 'google' | 'outlook', connected: boolean) => {
+        setCalendarIntegrations(curr => {
+            const next = { ...curr, [provider === 'google' ? 'googleConnected' : 'outlookConnected']: connected };
+            try {
+                const storedPrefs = localStorage.getItem(LOCAL_STORAGE_KEY);
+                const parsed = storedPrefs ? JSON.parse(storedPrefs) : {};
+                parsed.calendarIntegrations = next;
+                localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(parsed));
+            } catch {}
+            return next;
+        });
     }, []);
 
     const convertLeadToFirm = useCallback((leadId: number) => {
@@ -734,8 +894,14 @@ export function GlobalDataProvider({ children }: { children: ReactNode }) {
             addClient,
             updateClient,
             addTask,
+            updateTask,
+            addAppointment,
+            updateAppointment,
+            deleteAppointment,
             addNotification,
             updateNotification,
+            calendarIntegrations,
+            setCalendarIntegration,
             logos,
             setWorkspaceLogo,
             isLoaded,

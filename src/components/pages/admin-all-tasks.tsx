@@ -9,7 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { useGlobalData } from '@/context/GlobalDataContext';
-import { platformTasksData, type PlatformTask } from '@/lib/data';
+import type { Task } from '@/lib/data';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -19,19 +19,19 @@ import { format } from 'date-fns';
 import { Textarea } from '../ui/textarea';
 
 export function AdminAllTasksPage() {
-    const { teamMembers } = useGlobalData();
+    const { teamMembers, userProfile, tasks, addTask, updateTask } = useGlobalData();
     const { toast } = useToast();
     
-    const [tasks, setTasks] = useState(platformTasksData);
     const [isAddDialogOpen, setAddDialogOpen] = useState(false);
     const [newTaskTitle, setNewTaskTitle] = useState("");
     const [newTaskDescription, setNewTaskDescription] = useState("");
     const [newTaskAssignee, setNewTaskAssignee] = useState("");
     const [newTaskDueDate, setNewTaskDueDate] = useState("");
-    const [newTaskPriority, setNewTaskPriority] = useState<PlatformTask['priority']>('Medium');
+    const [newTaskPriority, setNewTaskPriority] = useState<Task['priority']>('Medium');
 
     const [statusFilter, setStatusFilter] = useState('all');
     const [priorityFilter, setPriorityFilter] = useState('all');
+    const [assigneeScope, setAssigneeScope] = useState<'all'|'mine'>('all');
 
     const internalTeam = teamMembers.filter(member => member.type === 'sales' || member.type === 'advisor' || member.type === 'admin');
 
@@ -48,17 +48,18 @@ export function AdminAllTasksPage() {
             return;
         }
 
-        const newTask: PlatformTask = {
+        const newTask: Task = {
             id: Date.now(),
             title: newTaskTitle,
             description: newTaskDescription,
+            client: { id: 0, name: 'Platform', avatar: userProfile?.avatar || 'https://i.pravatar.cc/150?u=platform' },
             assignedTo: { name: assignee.name, avatar: assignee.avatar },
             dueDate: newTaskDueDate,
             priority: newTaskPriority,
             status: 'To Do',
         };
 
-        setTasks(prevTasks => [newTask, ...prevTasks]);
+        addTask(newTask);
         setAddDialogOpen(false);
         setNewTaskTitle('');
         setNewTaskDescription('');
@@ -89,7 +90,8 @@ export function AdminAllTasksPage() {
     const filteredTasks = tasks.filter(task => {
         const statusMatch = statusFilter === 'all' || task.status.toLowerCase() === statusFilter.toLowerCase();
         const priorityMatch = priorityFilter === 'all' || task.priority.toLowerCase() === priorityFilter.toLowerCase();
-        return statusMatch && priorityMatch;
+        const assigneeMatch = assigneeScope === 'all' || (userProfile ? task.assignedTo.name === userProfile.name : true);
+        return statusMatch && priorityMatch && assigneeMatch;
     });
 
     return (
@@ -107,6 +109,15 @@ export function AdminAllTasksPage() {
                         </Button>
                     </div>
                     <div className="flex gap-4 pt-4 flex-wrap">
+                        <Select value={assigneeScope} onValueChange={(v: 'all'|'mine') => setAssigneeScope(v)}>
+                            <SelectTrigger className="w-full sm:w-[180px]">
+                                <SelectValue placeholder="Assignee scope" />
+                            </SelectTrigger>
+                            <SelectContent>
+                                <SelectItem value="all">All Tasks</SelectItem>
+                                <SelectItem value="mine">My Tasks</SelectItem>
+                            </SelectContent>
+                        </Select>
                         <Select value={statusFilter} onValueChange={setStatusFilter}>
                             <SelectTrigger className="w-full sm:w-[180px]">
                                 <SelectValue placeholder="Filter by status" />
@@ -176,7 +187,7 @@ export function AdminAllTasksPage() {
                                                 </DropdownMenuTrigger>
                                                 <DropdownMenuContent align="end">
                                                     <DropdownMenuItem>View Task</DropdownMenuItem>
-                                                    <DropdownMenuItem>Mark as Complete</DropdownMenuItem>
+                                                    <DropdownMenuItem onClick={() => updateTask(task.id, { status: 'Completed' })}>Mark as Complete</DropdownMenuItem>
                                                     <DropdownMenuItem>Reassign Task</DropdownMenuItem>
                                                 </DropdownMenuContent>
                                             </DropdownMenu>
@@ -218,7 +229,7 @@ export function AdminAllTasksPage() {
                             </div>
                             <div className="space-y-2">
                                 <Label htmlFor="task-priority">Priority</Label>
-                                <Select value={newTaskPriority} onValueChange={(v: PlatformTask['priority']) => setNewTaskPriority(v)}>
+                                <Select value={newTaskPriority} onValueChange={(v: Task['priority']) => setNewTaskPriority(v)}>
                                     <SelectTrigger id="task-priority"><SelectValue /></SelectTrigger>
                                     <SelectContent>
                                         <SelectItem value="High">High</SelectItem>
@@ -238,3 +249,4 @@ export function AdminAllTasksPage() {
         </>
     );
 }
+

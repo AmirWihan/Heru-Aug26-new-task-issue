@@ -83,8 +83,8 @@ function LawyerDashboardContent() {
     if (!userProfile || userProfile.authRole !== 'lawyer') return;
 
     const lawyer = userProfile as any;
-    // TEMPORARY OVERRIDE: Always treat billingSetUp as true for testing
-    lawyer.billingSetUp = true;
+    // Determine if card is on file from localStorage (client-only)
+    const cardOnFile = typeof window !== 'undefined' && localStorage.getItem('cardOnFile') === 'true';
     let target: string | null = null;
 
     // Normalize pathnames by removing trailing slashes
@@ -94,19 +94,19 @@ function LawyerDashboardContent() {
 
     if (typeof window !== 'undefined') {
       // eslint-disable-next-line no-console
-      console.log('[DEBUG] userProfile:', userProfile, 'lawyer.billingSetUp:', lawyer.billingSetUp, 'pathname:', pathname, 'normalizedPathname:', normalizedPathname, 'isOnBilling:', isOnBilling, 'redirectTarget:', target);
+      console.log('[DEBUG] userProfile:', userProfile, 'cardOnFile:', cardOnFile, 'lawyer.billingSetUp:', lawyer.billingSetUp, 'pathname:', pathname, 'normalizedPathname:', normalizedPathname, 'isOnBilling:', isOnBilling, 'redirectTarget:', target);
     }
 
     if (lawyer.status === 'awaiting_approval' && normalizedPathname !== '/lawyer/pending-approval') {
       target = '/lawyer/pending-approval';
     } else if (lawyer.status === 'Active' && lawyer.role === 'Awaiting Onboarding' && normalizedPathname !== '/lawyer/onboarding') {
       target = '/lawyer/onboarding';
-    } else if (
-      lawyer.status === 'Active' &&
-      !lawyer.billingSetUp &&
-      !isOnBilling
-    ) {
-      target = '/lawyer/billing';
+    } else if (lawyer.status === 'Active' && !isOnBilling) {
+      // If the profile indicates billing not set up AND we also don't have a card on file in localStorage, go to billing
+      const billingConfigured = Boolean(lawyer.billingSetUp) || cardOnFile;
+      if (!billingConfigured) {
+        target = '/lawyer/billing';
+      }
     }
 
     const now = Date.now();
