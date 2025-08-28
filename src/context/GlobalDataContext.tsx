@@ -13,6 +13,7 @@ import {
     notifications as staticNotifications,
     leadsData as staticLeads,
     clientLeadsData as staticClientLeads,
+    applicationsData as staticApplications,
     type Client,
     type TeamMember,
     type Task,
@@ -34,6 +35,21 @@ type ClientInvitation = {
     email: string;
     invitingLawyerId: number;
 }
+
+// ===== Application extended types (module scope) =====
+type BaseApplication = typeof staticApplications[number];
+export type ApplicationNote = { id: number; text: string; timestamp: string };
+export type ApplicationDocument = { id: number; title: string; status?: string };
+// Ensure client includes an id and allow assignedTo to be nullable to support Unassigned state
+export type ApplicationExt = Omit<BaseApplication, 'client' | 'assignedTo'> & {
+    client: { id: number; name: string; avatar: string };
+    assignedTo?: TeamMember | null;
+    nextStep?: string;
+    estimatedFinish?: string;
+    lastChecked?: string;
+    notes?: ApplicationNote[];
+    documents?: ApplicationDocument[];
+};
 
 // ===== Shared RBAC type exports (tenant-scoped) =====
 export type PermissionKey = 'viewManageTeam' | 'financials' | 'deleteExport' | 'highLevelSettings' | 'editData' | 'viewData';
@@ -71,6 +87,7 @@ interface GlobalDataContextType {
     notifications: Notification[];
     leads: Lead[];
     clientLeads: ClientLead[];
+    applications: ApplicationExt[];
     addClientLead: (lead: ClientLead) => void;
     updateClientLead: (updatedLead: ClientLead) => void;
     addLead: (lead: Lead) => void;
@@ -80,6 +97,8 @@ interface GlobalDataContextType {
     addTeamMember: (member: TeamMember) => void;
     addClient: (client: Client) => void;
     updateClient: (updatedClient: Client) => void;
+    addApplication: (app: ApplicationExt) => void;
+    updateApplication: (id: number, updates: Partial<ApplicationExt>) => void;
     addTask: (task: Task) => void;
     updateTask: (id: number, updates: Partial<Task>) => void;
     addAppointment: (appointment: Appointment) => void;
@@ -154,6 +173,8 @@ export function GlobalDataProvider({ children }: { children: ReactNode }) {
     const [notifications, setNotifications] = useState<Notification[]>(staticNotifications);
     const [leads, setLeads] = useState<Lead[]>(staticLeads);
     const [clientLeads, setClientLeads] = useState<ClientLead[]>(staticClientLeads);
+    // Application types are defined at module scope (see top of file)
+    const [applications, setApplications] = useState<ApplicationExt[]>(staticApplications as ApplicationExt[]);
     const [invitations, setInvitations] = useState<ClientInvitation[]>([]);
     const [calendarIntegrations, setCalendarIntegrations] = useState<{ googleConnected: boolean; outlookConnected: boolean }>({ googleConnected: false, outlookConnected: false });
 
@@ -276,6 +297,19 @@ export function GlobalDataProvider({ children }: { children: ReactNode }) {
                         });
                     } catch {}
                 }
+                // Load persisted applications
+                const storedApps = localStorage.getItem('data:applications');
+                if (storedApps) {
+                    try {
+                        const parsed: ApplicationExt[] = JSON.parse(storedApps);
+                        setApplications(prev => {
+                            const map = new Map<number, ApplicationExt>();
+                            prev.forEach(a => map.set(a.id, a));
+                            parsed.forEach(a => { if (!map.has(a.id)) map.set(a.id, a); });
+                            return Array.from(map.values());
+                        });
+                    } catch {}
+                }
                 hasHydratedRef.current = true;
             }
             // Hydrate user profile (offline mode persistence)
@@ -290,6 +324,14 @@ export function GlobalDataProvider({ children }: { children: ReactNode }) {
         }
     }, []);
 
+    const addApplication = useCallback((app: ApplicationExt) => {
+        setApplications(prev => [app, ...prev]);
+    }, []);
+
+    const updateApplication = useCallback((id: number, updates: Partial<ApplicationExt>) => {
+        setApplications(prev => prev.map(a => a.id === id ? { ...a, ...updates } : a));
+    }, []);
+
     // Persist leads and clientLeads to localStorage when they change (simple offline persistence)
     useEffect(() => {
         try { localStorage.setItem('data:leads', JSON.stringify(leads)); } catch {}
@@ -301,6 +343,10 @@ export function GlobalDataProvider({ children }: { children: ReactNode }) {
     useEffect(() => {
         try { localStorage.setItem('data:tasks', JSON.stringify(tasks)); } catch {}
     }, [tasks]);
+    // Persist applications
+    useEffect(() => {
+        try { localStorage.setItem('data:applications', JSON.stringify(applications)); } catch {}
+    }, [applications]);
 
     // ===== RBAC tenant-scoped permissions =====
     type PermissionKey = 'viewManageTeam' | 'financials' | 'deleteExport' | 'highLevelSettings' | 'editData' | 'viewData';
@@ -376,6 +422,7 @@ export function GlobalDataProvider({ children }: { children: ReactNode }) {
                 notifications,
                 leads,
                 clientLeads,
+            applications,
                 invitations,
             },
         };
@@ -884,6 +931,7 @@ export function GlobalDataProvider({ children }: { children: ReactNode }) {
             notifications,
             leads,
             clientLeads,
+            applications,
             addClientLead,
             updateClientLead,
             addLead,
@@ -895,6 +943,8 @@ export function GlobalDataProvider({ children }: { children: ReactNode }) {
             updateClient,
             addTask,
             updateTask,
+            addApplication,
+            updateApplication,
             addAppointment,
             updateAppointment,
             deleteAppointment,

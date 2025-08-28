@@ -31,6 +31,7 @@ import { useToast } from "@/hooks/use-toast";
 import { Textarea } from "../ui/textarea";
 import { Checkbox } from "../ui/checkbox";
 import { useGlobalData } from "@/context/GlobalDataContext";
+import type { ApplicationExt } from "@/context/GlobalDataContext";
 import { predictSuccess, SuccessPredictorOutput } from '@/ai/flows/success-predictor';
 import { cn } from "@/lib/utils";
 import { getCaseTimeline } from "@/ai/flows/case-timeline-flow";
@@ -839,6 +840,7 @@ export const ClientProfile = React.memo(function ClientProfile({ client, onUpdat
                         <TabsTrigger value="tasks">Tasks</TabsTrigger>
                         <TabsTrigger value="timeline">Timeline</TabsTrigger>
                         <TabsTrigger value="communications">Communications</TabsTrigger>
+                        <TabsTrigger value="applications">Applications</TabsTrigger>
                         {isAdminView && <TabsTrigger value="manage">Manage Client</TabsTrigger>}
                     </TabsList>
                     <Button variant="outline" size="sm" onClick={() => setLogActivityDialogOpen(true)}>
@@ -1014,6 +1016,97 @@ export const ClientProfile = React.memo(function ClientProfile({ client, onUpdat
                             </Card>
                         </div>
                     </div>
+                </TabsContent>
+                <TabsContent value="applications" className="mt-4">
+                    <Card>
+                        <CardHeader>
+                            <CardTitle className="text-lg">Client Applications</CardTitle>
+                            <CardDescription>Applications linked to this client. Edits sync globally.</CardDescription>
+                        </CardHeader>
+                        <CardContent>
+                            {(() => {
+                                const { applications, updateApplication, teamMembers } = useGlobalData();
+                                const clientApps = (applications || []).filter((a: ApplicationExt) => a.client?.id === client.id);
+                                const getAppStatusBadge = (status: string) => {
+                                    const s = (status || '').toLowerCase();
+                                    if (["new","in review","awaiting decision","awaiting documents","pending review","biometrics required"].includes(s)) return 'warning' as const;
+                                    if (["approved"].includes(s)) return 'success' as const;
+                                    if (["rejected"].includes(s)) return 'destructive' as const;
+                                    return 'secondary' as const;
+                                };
+                                if (clientApps.length === 0) {
+                                    return (
+                                        <div className="text-center text-muted-foreground py-8">No applications for this client yet.</div>
+                                    );
+                                }
+                                return (
+                                    <Table>
+                                        <TableHeader>
+                                            <TableRow>
+                                                <TableHead>Type</TableHead>
+                                                <TableHead>Status</TableHead>
+                                                <TableHead>Priority</TableHead>
+                                                <TableHead>Submitted</TableHead>
+                                                <TableHead>Assigned To</TableHead>
+                                            </TableRow>
+                                        </TableHeader>
+                                        <TableBody>
+                                            {clientApps.map((app) => (
+                                                <TableRow key={app.id}>
+                                                    <TableCell className="font-medium">{app.type}</TableCell>
+                                                    <TableCell className="space-y-1">
+                                                        <Badge variant={getAppStatusBadge(app.status)}>{app.status}</Badge>
+                                                        <div className="max-w-[220px]">
+                                                            <Select value={app.status} onValueChange={(v) => updateApplication(app.id, { status: v })}>
+                                                                <SelectTrigger className="h-8 mt-1"><SelectValue placeholder="Status" /></SelectTrigger>
+                                                                <SelectContent>
+                                                                    {['New','Awaiting Documents','Pending Review','In Review','Biometrics Required','Awaiting Decision','Approved','Rejected'].map(s => (
+                                                                        <SelectItem key={s} value={s}>{s}</SelectItem>
+                                                                    ))}
+                                                                </SelectContent>
+                                                            </Select>
+                                                        </div>
+                                                    </TableCell>
+                                                    <TableCell>
+                                                        <Badge variant={getPriorityBadgeVariant(app.priority)}>{app.priority}</Badge>
+                                                    </TableCell>
+                                                    <TableCell>{app.submitted ? format(new Date(app.submitted), 'PP') : '-'}</TableCell>
+                                                    <TableCell>
+                                                        <div className="flex items-center gap-2">
+                                                            {app.assignedTo ? (
+                                                                <>
+                                                                    <Avatar className="h-6 w-6"><AvatarImage src={app.assignedTo.avatar} /><AvatarFallback>{app.assignedTo.name?.[0] || '?'}</AvatarFallback></Avatar>
+                                                                    <span className="text-sm">{app.assignedTo.name}</span>
+                                                                </>
+                                                            ) : <span className="text-xs text-muted-foreground">Unassigned</span>}
+                                                        </div>
+                                                        <div className="max-w-[240px] mt-1">
+                                                            <Select value={app.assignedTo?.id?.toString() || 'UNASSIGNED'} onValueChange={(val) => {
+                                                                if (val === 'UNASSIGNED') {
+                                                                    updateApplication(app.id, { assignedTo: null });
+                                                                    return;
+                                                                }
+                                                                const tm = teamMembers.find(m => m.id.toString() === val) || null;
+                                                                updateApplication(app.id, { assignedTo: tm });
+                                                            }}>
+                                                                <SelectTrigger className="h-8"><SelectValue placeholder="Assign" /></SelectTrigger>
+                                                                <SelectContent>
+                                                                    <SelectItem value="UNASSIGNED">Unassigned</SelectItem>
+                                                                    {teamMembers.map(m => (
+                                                                        <SelectItem key={m.id} value={m.id.toString()}>{m.name}</SelectItem>
+                                                                    ))}
+                                                                </SelectContent>
+                                                            </Select>
+                                                        </div>
+                                                    </TableCell>
+                                                </TableRow>
+                                            ))}
+                                        </TableBody>
+                                    </Table>
+                                );
+                            })()}
+                        </CardContent>
+                    </Card>
                 </TabsContent>
                 <TabsContent value="documents" className="mt-4">
                     <Card>

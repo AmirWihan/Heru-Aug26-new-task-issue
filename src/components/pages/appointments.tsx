@@ -42,25 +42,26 @@ const AppointmentCard = ({ appointment }: { appointment: Appointment }) => {
 
 export function AppointmentsPage() {
     const { toast } = useToast();
-    const { appointments, clients, addAppointment } = useGlobalData();
+    const { appointments, clients, leads, teamMembers, addAppointment } = useGlobalData();
     const [selectedDate, setSelectedDate] = useState<Date | undefined>(new Date());
     const [isScheduling, setIsScheduling] = useState(false);
     // Scheduling form state
+    const [participantType, setParticipantType] = useState<'Client' | 'Lead' | 'Team' | 'Other'>('Client');
     const [schedClientId, setSchedClientId] = useState<string | undefined>(undefined);
+    const [schedLeadId, setSchedLeadId] = useState<string | undefined>(undefined);
+    const [schedTeamId, setSchedTeamId] = useState<string | undefined>(undefined);
+    const [schedOtherName, setSchedOtherName] = useState<string>('');
     const [schedDate, setSchedDate] = useState<string>(() => format(new Date(), 'yyyy-MM-dd'));
     const [schedTime, setSchedTime] = useState<string>('10:00');
     const [schedType, setSchedType] = useState<string>('Consultation');
+    const [schedTopic, setSchedTopic] = useState<string>('');
     const [schedNotes, setSchedNotes] = useState<string>('');
 
     // ICS export helper
     const exportICS = () => {
-        if (!schedClientId) {
-            toast({ title: 'Select a client', description: 'Choose a client before exporting.' });
-            return;
-        }
-        const client = clients.find(c => c.id.toString() === schedClientId);
-        if (!client) {
-            toast({ title: 'Invalid client', description: 'Please choose a valid client.' });
+        const { name: displayName } = getChosenParticipant();
+        if (!displayName) {
+            toast({ title: 'Select a participant', description: 'Choose who this appointment is with before exporting.' });
             return;
         }
         const start = new Date(`${schedDate}T${schedTime}:00Z`);
@@ -78,7 +79,7 @@ export function AppointmentsPage() {
             `DTSTAMP:${fmt(new Date())}`,
             `DTSTART:${fmt(start)}`,
             `DTEND:${fmt(end)}`,
-            `SUMMARY:${schedType}: ${client.name}`,
+            `SUMMARY:${schedType}: ${displayName}${schedTopic ? ' - ' + schedTopic : ''}`,
             `DESCRIPTION:${schedNotes?.replace(/\n/g, '\\n') ?? ''}`,
             'END:VEVENT',
             'END:VCALENDAR',
@@ -87,7 +88,7 @@ export function AppointmentsPage() {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `${client.name}-${schedType}-${schedDate}.ics`;
+        a.download = `${displayName}-${schedType}-${schedDate}.ics`;
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -109,6 +110,24 @@ export function AppointmentsPage() {
         return { upcomingAppointments: upcoming, pastAppointments: past, appointmentDates };
     }, [appointments]);
 
+    // Monthly categories summary (distinct appointment types per month)
+    const monthlyCategories = useMemo(() => {
+        const map = new Map<string, Set<string>>();
+        for (const a of appointments) {
+            const d = new Date(a.dateTime);
+            const key = format(d, 'yyyy-MM');
+            if (!map.has(key)) map.set(key, new Set<string>());
+            map.get(key)!.add(a.type);
+        }
+        // Convert to sorted array by month descending
+        const entries = Array.from(map.entries()).sort((a, b) => (a[0] < b[0] ? 1 : -1));
+        return entries.map(([key, set]) => ({
+            key,
+            label: format(new Date(key + '-01T00:00:00'), 'MMMM yyyy'),
+            categories: Array.from(set.values()).sort(),
+        }));
+    }, [appointments]);
+
     const appointmentsForSelectedDate = useMemo(() => {
         if (!selectedDate) return [];
         return appointments
@@ -116,26 +135,46 @@ export function AppointmentsPage() {
             .sort((a, b) => new Date(a.dateTime).getTime() - new Date(b.dateTime).getTime());
     }, [selectedDate, appointments]);
 
-    const handleScheduleAppointment = () => {
-        if (!schedClientId) {
-            toast({ title: 'Select a client', description: 'Please choose a client for the appointment.' });
-            return;
+    // Helper to resolve chosen participant info
+    const getChosenParticipant = () => {
+        if (participantType === 'Client') {
+            const client = clients.find(c => c.id.toString() === schedClientId!);
+            return client ? { id: client.id, name: client.name, avatar: client.avatar } : { id: undefined, name: '', avatar: '' };
         }
-        const client = clients.find(c => c.id.toString() === schedClientId);
-        if (!client) {
-            toast({ title: 'Invalid client', description: 'Please choose a valid client.' });
+        if (participantType === 'Lead') {
+            const lead = leads.find(l => l.id.toString() === schedLeadId!);
+            // Leads may not have avatar; use placeholder
+            return lead ? { id: lead.id, name: lead.name, avatar: lead.avatar || 'https://i.pravatar.cc/150?u=lead' } : { id: undefined, name: '', avatar: '' };
+        }
+        if (participantType === 'Team') {
+            const member = teamMembers.find(t => t.id.toString() === schedTeamId!);
+            return member ? { id: member.id, name: member.name, avatar: member.avatar } : { id: undefined, name: '', avatar: '' };
+        }
+        // Other
+        const name = schedOtherName.trim();
+        return { id: undefined, name, avatar: 'https://i.pravatar.cc/150?u=other' };
+    };
+
+    const handleScheduleAppointment = () => {
+        // Validate participant selection
+        const { id: partId, name: displayName, avatar } = getChosenParticipant();
+        if (!displayName) {
+            toast({ title: 'Select a participant', description: 'Please choose who this appointment is with.' });
             return;
         }
         const dt = new Date(`${schedDate}T${schedTime}:00`);
         const appt = {
             id: Date.now(),
-            clientId: client.id,
-            name: client.name,
+            clientId: participantType === 'Client' && partId ? partId : 0,
+            name: displayName,
             dateTime: dt.toISOString(),
             type: schedType,
-            avatar: client.avatar,
+            avatar,
             status: dt.getTime() > Date.now() ? 'Upcoming' as const : 'Completed' as const,
-        };
+            participantType,
+            participantId: partId,
+            topic: schedTopic || undefined,
+        } as const;
         addAppointment(appt);
         toast({
             title: 'Appointment Scheduled!',
@@ -163,18 +202,70 @@ export function AppointmentsPage() {
                         </DialogHeader>
                         <div className="space-y-4 py-4">
                             <div className="space-y-2">
-                                <Label htmlFor="client-select">Client</Label>
-                                <Select onValueChange={setSchedClientId} value={schedClientId}>
-                                    <SelectTrigger id="client-select">
-                                        <SelectValue placeholder="Select a client" />
+                                <Label htmlFor="participant-type">With</Label>
+                                <Select onValueChange={(v) => setParticipantType(v as any)} value={participantType}>
+                                    <SelectTrigger id="participant-type">
+                                        <SelectValue />
                                     </SelectTrigger>
                                     <SelectContent>
-                                        {clients.map(client => (
-                                            <SelectItem key={client.id} value={client.id.toString()}>{client.name}</SelectItem>
-                                        ))}
+                                        <SelectItem value="Client">Client</SelectItem>
+                                        <SelectItem value="Lead">Lead</SelectItem>
+                                        <SelectItem value="Team">Team Member</SelectItem>
+                                        <SelectItem value="Other">Other</SelectItem>
                                     </SelectContent>
                                 </Select>
                             </div>
+                            {participantType === 'Client' && (
+                                <div className="space-y-2">
+                                    <Label htmlFor="client-select">Client</Label>
+                                    <Select onValueChange={setSchedClientId} value={schedClientId}>
+                                        <SelectTrigger id="client-select">
+                                            <SelectValue placeholder="Select a client" />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                            {clients.map(client => (
+                                                <SelectItem key={client.id} value={client.id.toString()}>{client.name}</SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                    </Select>
+                                </div>
+                            )}
+                            {participantType === 'Lead' && (
+                                <div className="space-y-2">
+                                    <Label htmlFor="lead-select">Lead</Label>
+                                    <Select onValueChange={setSchedLeadId} value={schedLeadId}>
+                                        <SelectTrigger id="lead-select">
+                                            <SelectValue placeholder="Select a lead" />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                            {leads.map(lead => (
+                                                <SelectItem key={lead.id} value={lead.id.toString()}>{lead.name}</SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                    </Select>
+                                </div>
+                            )}
+                            {participantType === 'Team' && (
+                                <div className="space-y-2">
+                                    <Label htmlFor="team-select">Team Member</Label>
+                                    <Select onValueChange={setSchedTeamId} value={schedTeamId}>
+                                        <SelectTrigger id="team-select">
+                                            <SelectValue placeholder="Select a team member" />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                            {teamMembers.map(tm => (
+                                                <SelectItem key={tm.id} value={tm.id.toString()}>{tm.name}</SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                    </Select>
+                                </div>
+                            )}
+                            {participantType === 'Other' && (
+                                <div className="space-y-2">
+                                    <Label htmlFor="other-name">Name</Label>
+                                    <Input id="other-name" placeholder="Enter name" value={schedOtherName} onChange={(e) => setSchedOtherName(e.target.value)} />
+                                </div>
+                            )}
                             <div className="grid grid-cols-2 gap-4">
                                 <div className="space-y-2">
                                     <Label htmlFor="date">Date</Label>
@@ -198,6 +289,10 @@ export function AppointmentsPage() {
                                         <SelectItem value="Initial Meeting">Initial Meeting</SelectItem>
                                     </SelectContent>
                                 </Select>
+                            </div>
+                            <div className="space-y-2">
+                                <Label htmlFor="topic">Topic</Label>
+                                <Input id="topic" placeholder="e.g. Work Permit strategy" value={schedTopic} onChange={(e) => setSchedTopic(e.target.value)} />
                             </div>
                             <div className="space-y-2">
                                 <Label htmlFor="notes">Notes</Label>
@@ -226,6 +321,29 @@ export function AppointmentsPage() {
                                 <ul className="space-y-2">{appointmentsForSelectedDate.map(appt => <AppointmentCard key={appt.id} appointment={appt} />)}</ul>
                             ) : (
                                 <p className="text-muted-foreground p-4 text-center">No appointments scheduled for this day.</p>
+                            )}
+                        </CardContent>
+                    </Card>
+
+                    <Card>
+                        <CardHeader>
+                            <CardTitle className="font-headline">Appointment Categories by Month</CardTitle>
+                            <CardDescription>Distinct categories scheduled in each month</CardDescription>
+                        </CardHeader>
+                        <CardContent className="space-y-4">
+                            {monthlyCategories.length === 0 ? (
+                                <p className="text-muted-foreground">No appointments yet.</p>
+                            ) : (
+                                monthlyCategories.map(m => (
+                                    <div key={m.key} className="space-y-2">
+                                        <div className="text-sm font-semibold text-foreground/80">{m.label}</div>
+                                        <div className="flex flex-wrap gap-2">
+                                            {m.categories.map(cat => (
+                                                <Badge key={cat} variant="secondary">{cat}</Badge>
+                                            ))}
+                                        </div>
+                                    </div>
+                                ))
                             )}
                         </CardContent>
                     </Card>

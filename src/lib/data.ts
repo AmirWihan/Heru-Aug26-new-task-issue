@@ -968,12 +968,12 @@ export const paymentMethodsData = [
 ];
 
 export const applicationsData = [
-    { id: 1, client: { name: 'Adebola Okonjo', avatar: 'https://i.pravatar.cc/150?u=adebola' }, type: 'Permanent Residency', status: 'Pending', submitted: '2023-06-10', priority: 'High', assignedTo: teamMembers[0] },
-    { id: 2, client: { name: 'Carlos Mendez', avatar: 'https://i.pravatar.cc/150?u=carlos' }, type: 'Student Visa', status: 'Approved', submitted: '2023-05-28', priority: 'Low', assignedTo: teamMembers[1] },
-    { id: 3, client: { name: 'Li Wei', avatar: 'https://i.pravatar.cc/150?u=liwei' }, type: 'Work Permit', status: 'Under Review', submitted: '2023-06-08', priority: 'Medium', assignedTo: teamMembers[2] },
-    { id: 4, client: { name: 'Ananya Sharma', avatar: 'https://i.pravatar.cc/150?u=ananya' }, type: 'Family Sponsorship', status: 'Submitted', submitted: '2023-06-01', priority: 'Medium', assignedTo: teamMembers[0] },
-    { id: 5, client: { name: 'James Wilson', avatar: 'https://i.pravatar.cc/150?u=james' }, type: 'Work Permit', status: 'Additional Info Requested', submitted: '2023-05-20', priority: 'High', assignedTo: teamMembers[3] },
-    { id: 6, client: { name: 'Sophia Chen', avatar: 'https://i.pravatar.cc/150?u=sophia' }, type: 'Student Visa', status: 'Approved', submitted: '2023-04-15', priority: 'Low', assignedTo: teamMembers[1] },
+    { id: 1, client: { id: (clients.find(c => c.name === 'Adebola Okonjo')?.id || 1), name: 'Adebola Okonjo', avatar: 'https://i.pravatar.cc/150?u=adebola' }, type: 'Permanent Residency', status: 'Pending Review', submitted: '2023-06-10', priority: 'High', assignedTo: teamMembers[0] },
+    { id: 2, client: { id: (clients.find(c => c.name === 'Carlos Mendez')?.id || 2), name: 'Carlos Mendez', avatar: 'https://i.pravatar.cc/150?u=carlos' }, type: 'Student Visa', status: 'Approved', submitted: '2023-05-28', priority: 'Low', assignedTo: teamMembers[1] },
+    { id: 3, client: { id: (clients.find(c => c.name === 'Li Wei')?.id || 3), name: 'Li Wei', avatar: 'https://i.pravatar.cc/150?u=liwei' }, type: 'Work Permit', status: 'In Review', submitted: '2023-06-08', priority: 'Medium', assignedTo: teamMembers[2] },
+    { id: 4, client: { id: (clients.find(c => c.name === 'Ananya Sharma')?.id || 4), name: 'Ananya Sharma', avatar: 'https://i.pravatar.cc/150?u=ananya' }, type: 'Family Sponsorship', status: 'Awaiting Decision', submitted: '2023-06-01', priority: 'Medium', assignedTo: teamMembers[0] },
+    { id: 5, client: { id: (clients.find(c => c.name === 'James Wilson')?.id || 5), name: 'James Wilson', avatar: 'https://i.pravatar.cc/150?u=james' }, type: 'Work Permit', status: 'Awaiting Documents', submitted: '2023-05-20', priority: 'High', assignedTo: teamMembers[3] },
+    { id: 6, client: { id: (clients.find(c => c.name === 'Sophia Chen')?.id || 0), name: 'Sophia Chen', avatar: 'https://i.pravatar.cc/150?u=sophia' }, type: 'Student Visa', status: 'Approved', submitted: '2023-04-15', priority: 'Low', assignedTo: teamMembers[1] },
 ];
 
 export type Appointment = {
@@ -984,6 +984,9 @@ export type Appointment = {
     type: string;
     avatar: string;
     status: 'Upcoming' | 'Completed';
+    participantType?: 'Client' | 'Lead' | 'Team' | 'Other';
+    participantId?: number;
+    topic?: string;
 }
 
 export const appointmentsData: Appointment[] = [

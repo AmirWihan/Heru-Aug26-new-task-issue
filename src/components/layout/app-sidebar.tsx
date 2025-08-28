@@ -59,7 +59,7 @@ const navItems = [
 
 export function AppSidebar({ activePage, setPage, isSidebarOpen, setSidebarOpen, pinned = false }: AppSidebarProps) {
   const router = useRouter();
-  const { userProfile, can, hasPermission } = useGlobalData();
+  const { userProfile, can, hasPermission, applications, tasks } = useGlobalData();
   const teamMember = userProfile as TeamMember;
   const firmName = teamMember?.firmName || 'VisaFor';
 
@@ -73,6 +73,14 @@ export function AppSidebar({ activePage, setPage, isSidebarOpen, setSidebarOpen,
 
   const NavLink = ({ item }: { item: typeof navItems[0] }) => {
     const isActive = activePage === item.id;
+    let dynamicBadge = item.badge;
+    if (item.id === 'applications') {
+      dynamicBadge = String(applications?.length ?? 0);
+    } else if (item.id === 'tasks') {
+      const me = teamMember?.name;
+      const myOpenTasks = (tasks || []).filter(t => t.assignedTo?.name === me && t.status !== 'Completed').length;
+      dynamicBadge = String(myOpenTasks);
+    }
     return (
       <li key={item.id}>
         <button
@@ -84,9 +92,9 @@ export function AppSidebar({ activePage, setPage, isSidebarOpen, setSidebarOpen,
         >
           <item.icon className="mr-3 h-5 w-5" />
           <span>{item.label}</span>
-          {item.badge && (
+          {dynamicBadge && (
             <Badge variant={item.badgeVariant || 'secondary'} className="ml-auto">
-              {item.badge}
+              {dynamicBadge}
             </Badge>
           )}
         </button>
